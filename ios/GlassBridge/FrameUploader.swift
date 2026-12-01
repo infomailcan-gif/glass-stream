@@ -2,8 +2,11 @@ import Foundation
 
 /// Kareleri PC'deki sunucuya WebSocket ile (binary JPEG) gonderir.
 /// Ayni anda en fazla `maxInFlight` kare yolda olur; ag yavassa yeni kareler atlanir,
-/// boylece gecikme birikmez. (Tek kare yerine 3: yuksek gecikmeli mobil/Tailscale
-/// baglantida gidis-donus suresi kare hizini dusurmesin.)
+/// boylece gecikme birikmez.
+/// "Yolda" = PC'nin henuz "aldim" (ack) demedigi kare. iOS'un gonderim tamamlandi
+/// bildirimi kare yalnizca telefonun ag tamponuna yazilinca gelir; mobil veride
+/// kareler orada birikip saniyelerce gecikme yaratiyordu. Sunucu her kare icin
+/// {"type":"ack"} yollar; eski sunucuda (ack yoksa) gonderim bildirimi kullanilir.
 final class FrameUploader: NSObject, URLSessionWebSocketDelegate, @unchecked Sendable {
   private let lock = NSLock()
   private var session: URLSession!
@@ -11,7 +14,9 @@ final class FrameUploader: NSObject, URLSessionWebSocketDelegate, @unchecked Sen
   private var url: URL?
   private var wantConnected = false
   private var inFlight = 0
-  var maxInFlight = 3
+  var maxInFlight = 2
+  private var ackMode = false  // sunucu ack yolluyor mu
+  private var lastAck: TimeInterval = 0
   private var sentCount = 0
 
   /// Baglanti durumu degisince cagrilir (ana thread garanti degil).
@@ -51,6 +56,9 @@ final class FrameUploader: NSObject, URLSessionWebSocketDelegate, @unchecked Sen
   @discardableResult
   func send(_ jpeg: Data) -> Int? {
     lock.lock()
+    let now = Date().timeIntervalSince1970
+    // Ack kaybolduysa (baglanti takildi) sonsuza dek beklemeyelim
+    if ackMode, inFlight >= maxInFlight, now - lastAck > 2 { inFlight = 0 }
     guard let t = task, inFlight < maxInFlight else {
       lock.unlock()
       return nil
@@ -64,7 +72,7 @@ final class FrameUploader: NSObject, URLSessionWebSocketDelegate, @unchecked Sen
     t.send(.data(jpeg)) { [weak self] error in
       guard let self else { return }
       self.lock.lock()
-      self.inFlight = max(0, self.inFlight - 1)
+      if !self.ackMode { self.inFlight = max(0, self.inFlight - 1) }
       if error == nil { self.sentCount += 1 }
       self.lock.unlock()
       if error != nil { self.handleDrop(of: t) }
@@ -92,6 +100,7 @@ final class FrameUploader: NSObject, URLSessionWebSocketDelegate, @unchecked Sen
     let t = session.webSocketTask(with: url)
     task = t
     inFlight = 0
+    ackMode = false
     lock.unlock()
     t.resume()
     listen(on: t)
@@ -104,6 +113,15 @@ final class FrameUploader: NSObject, URLSessionWebSocketDelegate, @unchecked Sen
       switch result {
       case .success(let message):
         if case .string(let text) = message {
+          if text.hasPrefix("{\"type\":\"ack\"") {
+            self.lock.lock()
+            if !self.ackMode { self.ackMode = true; self.inFlight = 0 }
+            self.inFlight = max(0, self.inFlight - 1)
+            self.lastAck = Date().timeIntervalSince1970
+            self.lock.unlock()
+            self.listen(on: t)
+            return
+          }
           self.onText?(text)  // JSON: announce, ai_state, recording, assistant...
         }
         self.listen(on: t)

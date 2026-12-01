@@ -9,7 +9,7 @@ if %errorlevel%==0 (
   echo Sunucu zaten calisiyor, yeniden baslatilmadi.
 ) else (
   echo [1/2] Sunucu baslatiliyor...
-  start "AI Systems - Sunucu" /min cmd /k node server.js
+  start "AI Systems - Sunucu" /min "%~dp0start-server.cmd"
   timeout /t 2 /nobreak >nul
 )
 

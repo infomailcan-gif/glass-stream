@@ -682,6 +682,44 @@ def run(args: argparse.Namespace) -> None:
         if state["frame"] is not None:
             return frame_jpeg(state["frame"]), "canlı görüntü"
         return None, "yok"
+    profile_file = HERE / "profile_backup.json"
+
+    def apply_profile(name: str, say, send_config) -> None:
+        """NetSight (bilgi islem) baglaninca sistemi BT'ye odakla; GlassBridge gelince geri al.
+        Onceki ayarlar dosyaya yazilir, servis yeniden baslasa da geri alinabilir."""
+        if name == "it":
+            if not profile_file.exists():
+                backup = {"models": dict(det.enabled), "ai": state["ai"], "it": itm.active,
+                          "objects_mode": det.objects.mode if det.objects else None}
+                profile_file.write_text(json.dumps(backup), encoding="utf-8")
+                say("NetSight bağlandı. Bilgi işlem modu açık.")
+            det.set_models({"ppe": False, "faces": False, "vehicles": False, "plates": False,
+                            "hairnet": False, "objects": True, "qr": True})
+            if det.objects is not None:
+                det.objects.configure({"preset": "server_room"})
+            state["ai"] = True
+            if not itm.active:
+                itm.set_active(True)
+            print("[vision] profil: bilgi islem (NetSight)")
+        elif profile_file.exists():
+            try:
+                backup = json.loads(profile_file.read_text(encoding="utf-8"))
+            except ValueError:
+                backup = {}
+            profile_file.unlink(missing_ok=True)
+            if backup.get("models"):
+                det.set_models(backup["models"])
+            if det.objects is not None and backup.get("objects_mode"):
+                det.objects.configure({"mode": backup["objects_mode"]})
+            state["ai"] = bool(backup.get("ai", state["ai"]))
+            if itm.active != bool(backup.get("it", False)):
+                itm.set_active(bool(backup.get("it", False)))
+            print("[vision] profil: varsayilan ayarlar geri yuklendi")
+        else:
+            return
+        send_config()
+        gsend(itm.state())
+
     url = args.server
     while True:
         try:
@@ -809,6 +847,8 @@ def run(args: argparse.Namespace) -> None:
                                     else "Bilgi işlem modu kapatıldı.")
                             elif t == "it_auto":  # cihaza bakinca kendiliginden tara
                                 itm.set_auto(bool(cmd.get("on")))
+                            elif t == "profile":  # baglanan uygulama: "it" (NetSight) | "default" (GlassBridge)
+                                apply_profile(cmd.get("name", "default"), say, send_config)
                             elif t == "loc":  # telefonun konumu: kayitlara "nerede" bilgisi
                                 import place
 

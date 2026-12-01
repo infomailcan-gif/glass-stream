@@ -106,6 +106,9 @@ ingestWss.on("connection", (ws, req) => {
       for (const v of viewWss.clients) if (v.readyState === 1) v.send(text); // web'de de goster
       return;
     }
+    // Telefona "kare geldi" onayi: telefon yolda en fazla birkac onaylanmamis kare tutar,
+    // boylece mobil veride kareler telefonun ag tamponunda birikip gecikme yaratmaz.
+    ws.send('{"type":"ack"}');
     stats.frames++;
     stats.lastFrameAt = Date.now();
     stats.lastSize = data.length;

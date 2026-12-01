@@ -26,33 +26,31 @@ jobs:
         working-directory: ios
         run: xcodegen generate
 
-      - name: Derle (imzasiz)
+      - name: Derle (imzasiz) - GlassBridge ve NetSight
         working-directory: ios
         run: |
-          xcodebuild \
-            -project GlassBridge.xcodeproj \
-            -scheme GlassBridge \
-            -configuration Release \
-            -sdk iphoneos \
-            -destination 'generic/platform=iOS' \
-            -derivedDataPath build \
-            -skipPackagePluginValidation \
-            -skipMacroValidation \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY="" \
-            build
+          for SCHEME in GlassBridge NetSight; do
+            xcodebuild               -project GlassBridge.xcodeproj               -scheme "$SCHEME"               -configuration Release               -sdk iphoneos               -destination 'generic/platform=iOS'               -derivedDataPath build               -skipPackagePluginValidation               -skipMacroValidation               CODE_SIGNING_ALLOWED=NO               CODE_SIGNING_REQUIRED=NO               CODE_SIGN_IDENTITY=""               build
+          done
 
       - name: IPA paketle
         working-directory: ios
         run: |
-          mkdir -p Payload
-          cp -R build/Build/Products/Release-iphoneos/GlassBridge.app Payload/
-          zip -qry GlassBridge.ipa Payload
-          ls -lh GlassBridge.ipa
+          for APP in GlassBridge NetSight; do
+            rm -rf Payload && mkdir -p Payload
+            cp -R "build/Build/Products/Release-iphoneos/$APP.app" Payload/
+            zip -qry "$APP.ipa" Payload
+          done
+          ls -lh *.ipa
 
       - uses: actions/upload-artifact@v4
         with:
           name: GlassBridge-ipa
           path: ios/GlassBridge.ipa
+          retention-days: 14
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NetSight-ipa
+          path: ios/NetSight.ipa
           retention-days: 14

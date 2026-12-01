@@ -22,8 +22,43 @@ targets:
         INFOPLIST_FILE: GlassBridge/Info.plist
         GENERATE_INFOPLIST_FILE: NO
         PRODUCT_BUNDLE_IDENTIFIER: com.glassstream.bridge
-        MARKETING_VERSION: "0.9.5"
-        CURRENT_PROJECT_VERSION: "18"
+        MARKETING_VERSION: "0.9.6"
+        CURRENT_PROJECT_VERSION: "19"
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1"
+        META_APP_ID: "0"
+        CLIENT_TOKEN: ""
+    dependencies:
+      - package: MWDAT
+        product: MWDATCore
+      - package: MWDAT
+        product: MWDATCamera
+    scheme: {}
+
+  # NetSight: yalnizca bilgi islem. Kopru / gozluk / PC baglantisi kodu GlassBridge ile ortak,
+  # arayuz NetSight klasorunde.
+  NetSight:
+    type: application
+    platform: iOS
+    sources:
+      - path: GlassBridge
+        excludes:
+          - Info.plist
+          - ContentView.swift
+          - GlassBridgeApp.swift
+          - ITView.swift
+          - SplashView.swift
+      - path: NetSight
+        excludes:
+          - Info.plist
+    settings:
+      base:
+        INFOPLIST_FILE: NetSight/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        PRODUCT_BUNDLE_IDENTIFIER: com.glassstream.netsight
+        PRODUCT_NAME: NetSight
+        MARKETING_VERSION: "1.0.0"
+        CURRENT_PROJECT_VERSION: "1"
         SWIFT_VERSION: "5.0"
         TARGETED_DEVICE_FAMILY: "1"
         META_APP_ID: "0"

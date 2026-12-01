@@ -182,8 +182,13 @@ final class BridgeModel {
 
     uploader.onConnectionChange = { [weak self] connected in
       Task { @MainActor in
-        self?.socketConnected = connected
-        if connected { self?.startLocationReports() }
+        guard let self else { return }
+        self.socketConnected = connected
+        if connected {
+          self.startLocationReports()
+          // PC'ye bu uygulamanin calisma profilini bildir (NetSight: yalnizca bilgi islem)
+          self.uploader.sendJSON(["type": "profile", "name": self.connectProfile])
+        }
       }
     }
     uploader.onText = { [weak self] text in
@@ -483,6 +488,10 @@ final class BridgeModel {
   }
 
   var detBoxes: [DetBox] = []
+  /// Bu karede gorulen nesneler (ad -> adet), or. "switch / rack cihazi": 2
+  var objectCounts: [String: Int] = [:]
+  /// Baglaninca PC'ye bildirilen profil: "default" (GlassBridge) veya "it" (NetSight)
+  @ObservationIgnored var connectProfile = "default"
   var visibleCount = 0
   var totalPeople = 0
   var analysisLatency: Int?
@@ -747,6 +756,7 @@ final class BridgeModel {
         totalPeople = c["total_people"] as? Int ?? 0
       }
       analysisLatency = obj["latency_ms"] as? Int
+      objectCounts = obj["objects"] as? [String: Int] ?? [:]
       // Kutulari yalnizca Canli sekmesi acikken coz (gereksiz is yapma)
       guard liveActive, let boxes = obj["boxes"] as? [[String: Any]] else { return }
       // Analiz edilen kareyi tampondan bul: kutu ve goruntu ayni anin
