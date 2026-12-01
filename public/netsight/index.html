@@ -1,0 +1,610 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NetSight</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%230B1219'/%3E%3Cpath d='M6 11V6h5M21 6h5v5M26 21v5h-5M11 26H6v-5' stroke='%237FE7FF' stroke-width='2.5' fill='none'/%3E%3Ccircle cx='16' cy='16' r='3' fill='%237FE7FF'/%3E%3C/svg%3E">
+<style>
+:root {
+  --bg: #0B1219; --panel: #101A24; --panel-hi: #15222F; --line: #1F3042; --grid: #14212E;
+  --text: #D8E4EF; --muted: #7C90A4; --ice: #7FE7FF; --ok: #3EE0A1; --warn: #FFB547; --alert: #FF5A6E; --cable: #A99BFF;
+  --mono: ui-monospace, "SF Mono", "Cascadia Code", "JetBrains Mono", Consolas, monospace;
+  --sans: "Segoe UI", system-ui, -apple-system, sans-serif;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.5 var(--sans); }
+body {
+  min-height: 100vh;
+  background-image:
+    linear-gradient(var(--grid) 1px, transparent 1px),
+    linear-gradient(90deg, var(--grid) 1px, transparent 1px);
+  background-size: 28px 28px;
+  background-position: -1px -1px;
+}
+button { font: inherit; color: inherit; cursor: pointer; }
+:focus-visible { outline: 2px solid var(--ice); outline-offset: 2px; }
+.mono { font-family: var(--mono); }
+
+/* ---------- Ust bar ---------- */
+header {
+  position: sticky; top: 0; z-index: 5;
+  display: flex; align-items: center; gap: 24px; flex-wrap: wrap;
+  padding: 12px 24px; background: rgba(11, 18, 25, .92); border-bottom: 1px solid var(--line);
+  backdrop-filter: blur(6px);
+}
+.brand { font: 800 18px var(--mono); letter-spacing: .3em; color: var(--ice); }
+.brand small { display: block; font: 400 10px var(--mono); letter-spacing: 0; color: var(--muted); }
+nav { display: flex; gap: 4px; }
+nav button {
+  background: none; border: 1px solid transparent; border-radius: 7px; padding: 7px 12px;
+  font: 600 11px var(--mono); color: var(--muted);
+}
+nav button[aria-selected="true"] { color: var(--ice); border-color: var(--line); background: var(--panel); }
+.status { margin-left: auto; display: flex; gap: 16px; flex-wrap: wrap; }
+.st { display: flex; align-items: center; gap: 6px; font: 600 10px var(--mono); color: var(--muted); }
+.st i { width: 7px; height: 7px; border-radius: 50%; background: var(--line); position: relative; }
+.st.on { color: var(--text); }
+.st.on i { background: var(--ok); }
+.st.on i::after {
+  content: ""; position: absolute; inset: -3px; border-radius: 50%; border: 1px solid var(--ok);
+  animation: ping 1.6s ease-out infinite;
+}
+@keyframes ping { from { transform: scale(.8); opacity: 1; } to { transform: scale(1.8); opacity: 0; } }
+.st span { color: var(--muted); font-weight: 400; }
+
+main { max-width: 1280px; margin: 0 auto; padding: 20px 24px 40px; }
+.pane { display: none; }
+.pane.active { display: block; }
+h2 { font: 700 20px var(--mono); margin: 0 0 4px; }
+.sub { color: var(--muted); margin: 0 0 18px; }
+
+/* ---------- Panel ---------- */
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px; }
+.panel-h { display: flex; justify-content: space-between; font: 600 11px var(--mono); color: var(--muted); margin-bottom: 10px; }
+
+/* ---------- Tarama ---------- */
+.scan { display: grid; grid-template-columns: minmax(280px, 440px) 1fr; gap: 20px; align-items: start; }
+.vp {
+  position: relative; aspect-ratio: 9 / 16; max-height: calc(100vh - 120px);
+  background: var(--panel); border: 1px solid var(--line); border-radius: 12px; overflow: hidden;
+}
+.vp img, .vp canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+.vp .scanline {
+  position: absolute; left: 0; right: 0; height: 70px; top: -70px; pointer-events: none;
+  background: linear-gradient(to bottom, rgba(127, 231, 255, 0), rgba(127, 231, 255, .1));
+  border-bottom: 1px solid rgba(127, 231, 255, .55);
+  animation: sweep 2.8s linear infinite;
+}
+@keyframes sweep { to { top: 100%; } }
+.vp .corner { position: absolute; width: 18px; height: 18px; border: 0 solid rgba(127, 231, 255, .7); pointer-events: none; }
+.vp .c1 { top: 6px; left: 6px; border-top-width: 2px; border-left-width: 2px; }
+.vp .c2 { top: 6px; right: 6px; border-top-width: 2px; border-right-width: 2px; }
+.vp .c3 { bottom: 6px; left: 6px; border-bottom-width: 2px; border-left-width: 2px; }
+.vp .c4 { bottom: 6px; right: 6px; border-bottom-width: 2px; border-right-width: 2px; }
+.vp .hud {
+  position: absolute; top: 14px; left: 14px; padding: 5px 7px; border-radius: 4px;
+  background: rgba(11, 18, 25, .6); font: 600 10px var(--mono); color: var(--ice);
+}
+.vp .idle { position: absolute; inset: 0; display: grid; place-content: center; text-align: center; padding: 24px; color: var(--muted); }
+.vp .idle b { display: block; font: 600 14px var(--mono); color: var(--text); margin-bottom: 6px; }
+
+.side { display: grid; gap: 14px; }
+.counters { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+.counter {
+  position: relative; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px;
+}
+.counter::before { content: ""; position: absolute; left: -1px; top: 8px; bottom: 8px; width: 2px; background: var(--line); }
+.counter.on::before { background: var(--c); }
+.counter b { display: block; font: 700 26px var(--mono); color: var(--muted); }
+.counter.on b { color: var(--c); }
+.counter span { font: 600 10px var(--mono); color: var(--muted); }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--line); border-radius: 99px; padding: 3px 9px; font: 11px var(--mono); }
+.chip i { width: 6px; height: 6px; border-radius: 50%; }
+
+.btn {
+  display: flex; align-items: center; justify-content: center; gap: 10px; width: 100%;
+  border: 0; border-radius: 9px; padding: 14px; background: var(--ice); color: var(--bg); font: 700 14px var(--mono);
+}
+.btn.warn { background: var(--warn); }
+.btn:disabled { opacity: .45; cursor: not-allowed; }
+.btn .spin { width: 15px; height: 15px; border-radius: 50%; border: 2.5px solid transparent; border-top-color: var(--bg); animation: spin .9s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.ghost {
+  display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%;
+  background: none; border: 1px solid color-mix(in srgb, var(--c, var(--ice)) 60%, transparent); border-radius: 9px;
+  padding: 11px; color: var(--c, var(--ice)); font: 600 12px var(--mono);
+}
+.row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.hint { color: var(--muted); font-size: 12px; margin: 0; }
+.cur { display: grid; grid-template-columns: 84px 1fr; gap: 12px; }
+.cur img { width: 84px; height: 112px; object-fit: cover; border-radius: 6px; border: 1px solid var(--line); background: var(--panel-hi); }
+.cur h3 { margin: 0 0 6px; font-size: 15px; }
+.profile { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.profile .ghost { width: auto; padding: 7px 12px; }
+
+/* ---------- Rapor metni ---------- */
+.rt p { margin: 0 0 6px; }
+.rt h4 { margin: 12px 0 6px; font: 700 11px var(--mono); color: var(--ice); text-transform: uppercase; letter-spacing: .04em; }
+.cursor { display: inline-block; width: 8px; height: 14px; background: var(--ice); animation: blink 1s steps(2) infinite; vertical-align: -2px; }
+@keyframes blink { 50% { opacity: 0; } }
+
+/* ---------- Listeler ---------- */
+.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; }
+.rcard {
+  display: grid; grid-template-columns: 72px 1fr; gap: 12px; text-align: left; width: 100%;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px;
+}
+.rcard:hover { border-color: #2C4560; }
+.rcard img { width: 72px; height: 96px; object-fit: cover; border-radius: 6px; background: var(--panel-hi); }
+.rcard h3 { margin: 0 0 6px; font-size: 14px; font-weight: 600; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.meta { font: 11px var(--mono); color: var(--muted); }
+.meta .qr { color: var(--ice); }
+.empty { color: var(--muted); }
+.empty b { display: block; font: 600 13px var(--mono); color: var(--text); margin-bottom: 4px; }
+
+.qrrow { display: grid; grid-template-columns: 52px 1fr; gap: 12px; padding: 10px 0; border-top: 1px solid var(--line); }
+.qrrow:first-child { border-top: 0; }
+.qrrow img { width: 52px; height: 52px; object-fit: cover; border-radius: 6px; background: var(--panel-hi); }
+.kv { display: grid; grid-template-columns: 70px 1fr; gap: 4px 10px; }
+.kv dt { font: 600 10px var(--mono); color: var(--muted); padding-top: 3px; }
+.kv dd { margin: 0; }
+.inv { display: grid; grid-template-columns: minmax(260px, 380px) 1fr; gap: 16px; align-items: start; }
+
+.err { display: grid; grid-template-columns: minmax(280px, 420px) 1fr; gap: 20px; align-items: start; }
+textarea {
+  width: 100%; min-height: 70px; resize: vertical; background: var(--panel-hi); color: var(--text);
+  border: 1px solid var(--line); border-radius: 8px; padding: 10px; font: 14px var(--sans);
+}
+
+/* ---------- Ayrinti penceresi ---------- */
+dialog {
+  width: min(880px, calc(100vw - 32px)); max-height: calc(100vh - 48px); padding: 0;
+  background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 12px;
+}
+dialog::backdrop { background: rgba(4, 8, 12, .7); }
+.dlg { display: grid; grid-template-columns: 320px 1fr; }
+.dlg .ph { background: var(--panel); border-right: 1px solid var(--line); padding: 16px; }
+.dlg .ph img { width: 100%; border-radius: 8px; border: 1px solid var(--line); }
+.dlg .tx { padding: 18px 20px; overflow: auto; max-height: calc(100vh - 50px); }
+.dlg .x { float: right; background: none; border: 0; color: var(--muted); font-size: 18px; }
+.urgent { color: var(--alert); font: 700 12px var(--mono); }
+a { color: var(--ice); }
+
+/* ---------- Acilis ---------- */
+#boot {
+  position: fixed; inset: 0; z-index: 20; background: var(--bg); display: grid; place-content: center;
+  transition: opacity .35s;
+}
+#boot .t { font: 800 38px var(--mono); letter-spacing: .3em; color: var(--ice); }
+#boot .s { font: 12px var(--mono); color: var(--muted); margin: 4px 0 22px; }
+#boot .l { font: 13px var(--mono); opacity: 0; transition: opacity .15s; }
+#boot .l.on { opacity: 1; }
+#boot .l b { color: var(--ice); font-weight: 400; }
+#boot .l em { color: var(--ok); font-style: normal; }
+#boot .l u { color: var(--line); text-decoration: none; }
+
+#toast {
+  position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); z-index: 10;
+  background: var(--panel); border: 1px solid var(--line); border-left: 3px solid var(--ice);
+  padding: 10px 14px; border-radius: 8px; font-size: 13px; max-width: min(560px, calc(100vw - 32px));
+  opacity: 0; transition: opacity .2s; pointer-events: none;
+}
+#toast.on { opacity: 1; }
+
+@media (max-width: 860px) {
+  header { padding: 10px 16px; gap: 10px; }
+  .status { margin-left: 0; width: 100%; }
+  nav { width: 100%; overflow-x: auto; }
+  main { padding: 16px; }
+  .scan, .inv, .err { grid-template-columns: 1fr; }
+  .vp { max-height: 70vh; margin: 0 auto; width: 100%; max-width: 420px; }
+  .counters { grid-template-columns: repeat(2, 1fr); }
+  .dlg { grid-template-columns: 1fr; }
+  .dlg .ph { border-right: 0; border-bottom: 1px solid var(--line); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .vp .scanline, .st.on i::after, .cursor { animation: none; }
+  .vp .scanline { display: none; }
+}
+</style>
+</head>
+<body>
+
+<div id="boot" aria-hidden="true">
+  <div>
+    <div class="t">NETSIGHT</div>
+    <div class="s">Canberk Şıklı AI Systems · bilgi işlem saha gözü</div>
+    <div class="l"><b>&gt; </b>gözlük arayüzü<u> ........ </u><em>hazır</em></div>
+    <div class="l"><b>&gt; </b>görüntü işleme<u> ......... </u><em>YOLOE-26-L</em></div>
+    <div class="l"><b>&gt; </b>analiz motoru<u> .......... </u><em>Claude</em></div>
+    <div class="l"><b>&gt; </b>bağlantı<u> ............... </u><em id="bootHost">…</em></div>
+    <div class="l"><b>&gt; </b>profil<u> ................. </u><em>bilgi işlem</em></div>
+  </div>
+</div>
+
+<header>
+  <div class="brand">NETSIGHT<small>bilgi işlem konsolu</small></div>
+  <nav role="tablist">
+    <button role="tab" data-pane="scan" aria-selected="true">TARAMA</button>
+    <button role="tab" data-pane="reports" aria-selected="false">RAPORLAR</button>
+    <button role="tab" data-pane="inventory" aria-selected="false">ENVANTER</button>
+    <button role="tab" data-pane="errors" aria-selected="false">HATA</button>
+  </nav>
+  <div class="status">
+    <div class="st" id="stSrv"><i></i>SUNUCU</div>
+    <div class="st" id="stGlass"><i></i>GÖZLÜK</div>
+    <div class="st" id="stAi"><i></i>YZ <span id="stMs"></span></div>
+  </div>
+</header>
+
+<main>
+  <!-- TARAMA -->
+  <section class="pane active" id="scan">
+    <div class="scan">
+      <div class="vp" id="vp">
+        <img id="frame" alt="Gözlük görüntüsü" hidden>
+        <canvas id="boxes"></canvas>
+        <div class="scanline" id="scanline" hidden></div>
+        <div class="hud" id="hud" hidden></div>
+        <div class="idle" id="idle"><div><b>Gözlük görüntüsü yok</b>NetSight uygulamasından yayını başlat.</div></div>
+        <i class="corner c1"></i><i class="corner c2"></i><i class="corner c3"></i><i class="corner c4"></i>
+      </div>
+
+      <div class="side">
+        <div class="counters">
+          <div class="counter" style="--c: var(--ice)" id="cDev"><b>0</b><span>CİHAZ</span></div>
+          <div class="counter" style="--c: var(--ok)" id="cUsed"><b>0</b><span>DOLU PORT</span></div>
+          <div class="counter" style="--c: var(--warn)" id="cEmpty"><b>0</b><span>BOŞ PORT</span></div>
+          <div class="counter" style="--c: var(--cable)" id="cCable"><b>0</b><span>KABLO</span></div>
+        </div>
+        <div class="chips" id="objChips"></div>
+
+        <div class="panel" id="curPanel" hidden>
+          <div class="panel-h"><span id="curTitle">ANALİZ SÜRÜYOR</span><span id="curSecs"></span></div>
+          <div class="cur">
+            <img id="curImg" alt="">
+            <div>
+              <h3 id="curSum">Cihaz inceleniyor…</h3>
+              <div class="meta" id="curMeta"></div>
+            </div>
+          </div>
+        </div>
+
+        <button class="btn" id="scanBtn"><span id="scanIco">◎</span><span id="scanTxt">CİHAZI TARA</span></button>
+        <div class="row2">
+          <button class="ghost" id="aiBtn">KUTULAR</button>
+          <button class="ghost" id="autoBtn">OTOMATİK TARAMA</button>
+        </div>
+        <p class="hint">Cihaz taraması gözlük görüntüsünden fotoğraf alır; Claude marka, port, ışık ve kablolamayı raporlar. Otomatik açıkken cihaza 1 saniye sabit bakmak yeter.</p>
+
+        <div class="panel profile">
+          <div>
+            <div class="panel-h" style="margin:0">PC PROFİLİ</div>
+            <div id="profTxt" class="mono">…</div>
+          </div>
+          <button class="ghost" id="profBtn" hidden>BT MODUNA AL</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- RAPORLAR -->
+  <section class="pane" id="reports">
+    <h2>Cihaz raporları</h2>
+    <p class="sub">Taranan her cihaz fotoğrafıyla saklanır. Ayrıntı için karta tıkla.</p>
+    <div class="cards" id="reportList"></div>
+  </section>
+
+  <!-- ENVANTER -->
+  <section class="pane" id="inventory">
+    <h2>Envanter</h2>
+    <p class="sub">Cihaz etiketindeki QR'a bakınca kartı açılır ve kaydedilir.</p>
+    <div class="inv">
+      <div class="panel" id="lastQr"><div class="panel-h"><span>SON OKUNAN</span></div><p class="empty">Henüz QR okunmadı.</p></div>
+      <div class="panel"><div class="panel-h"><span>OKUNAN ETİKETLER</span><span id="qrCount">0</span></div><div id="qrList"></div></div>
+    </div>
+  </section>
+
+  <!-- HATA -->
+  <section class="pane" id="errors">
+    <h2>Hata analizi</h2>
+    <p class="sub">Hata penceresine, mavi ekrana ya da cihaz uyarı ışığına bak ve analiz et.</p>
+    <div class="err">
+      <div class="side">
+        <div class="panel">
+          <div class="panel-h">EK BİLGİ (İSTEĞE BAĞLI)</div>
+          <textarea id="errNote" placeholder="ör. açılışta çıkıyor, yazıcı sürücüsü…"></textarea>
+        </div>
+        <button class="btn warn" id="errGlass">GÖZLÜKLE HATAYI ANALİZ ET</button>
+        <button class="ghost" style="--c: var(--warn)" id="errPc">BU PC'NİN EKRANINI ANALİZ ET</button>
+        <p class="hint">“Bu PC'nin ekranı” bu bilgisayarda öndeki pencerenin görüntüsünü alır.</p>
+      </div>
+      <div>
+        <div class="panel" id="errCur" hidden>
+          <div class="panel-h"><span id="errCurTitle">ANALİZ SÜRÜYOR</span></div>
+          <h3 id="errCurSum" style="margin:0 0 8px;font-size:16px"></h3>
+          <div class="rt" id="errCurText"></div>
+        </div>
+        <h2 style="font-size:13px;color:var(--muted);margin:18px 0 10px">GEÇMİŞ</h2>
+        <div class="cards" id="errList"></div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<dialog id="dlg"><div class="dlg">
+  <div class="ph"><img id="dImg" alt=""><p class="meta" id="dMeta"></p><a id="dOpen" target="_blank" rel="noopener">Fotoğrafı tam boy aç</a></div>
+  <div class="tx">
+    <button class="x" id="dClose" aria-label="Kapat">✕</button>
+    <div class="mono" style="font-size:11px;color:var(--ice);font-weight:700" id="dKind"></div>
+    <h3 id="dSum" style="font-size:18px;margin:6px 0 8px"></h3>
+    <div class="urgent" id="dUrg"></div>
+    <div class="rt" id="dText"></div>
+  </div>
+</div></dialog>
+
+<div id="toast"></div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
+let ws, lastUrl = null, lastDet = null, lastDetAt = 0, lastFrameAt = 0;
+let aiOn = false, itAuto = false, current = null, history = [], qrs = [], models = {};
+
+// ---------- Acilis (oturum basina bir kez) ----------
+(function boot() {
+  const el = $("boot");
+  $("bootHost").textContent = location.hostname;
+  let seen = false;
+  try { seen = sessionStorage.getItem("nsBoot") === "1"; sessionStorage.setItem("nsBoot", "1"); } catch {}
+  const lines = [...el.querySelectorAll(".l")];
+  if (seen || reduceMotion) { el.remove(); return; }
+  lines.forEach((l, i) => setTimeout(() => l.classList.add("on"), 250 + i * 260));
+  setTimeout(() => { el.style.opacity = 0; setTimeout(() => el.remove(), 350); }, 250 + lines.length * 260 + 500);
+})();
+
+// ---------- Sekmeler ----------
+document.querySelectorAll("nav button").forEach((b) => b.onclick = () => {
+  document.querySelectorAll("nav button").forEach((x) => x.setAttribute("aria-selected", x === b));
+  document.querySelectorAll(".pane").forEach((p) => p.classList.toggle("active", p.id === b.dataset.pane));
+  try { localStorage.setItem("nsTab", b.dataset.pane); } catch {}
+});
+try { const t = localStorage.getItem("nsTab"); if (t) document.querySelector(`nav [data-pane="${t}"]`)?.click(); } catch {}
+
+const send = (o) => { if (ws && ws.readyState === 1) ws.send(JSON.stringify(o)); };
+function toast(t) { const e = $("toast"); e.textContent = t; e.classList.add("on"); clearTimeout(toast.h); toast.h = setTimeout(() => e.classList.remove("on"), 4500); }
+const setSt = (id, on) => $(id).classList.toggle("on", !!on);
+const fmtTime = (t) => {
+  const d = new Date(t * 1000), today = new Date().toDateString() === d.toDateString();
+  return d.toLocaleString("tr-TR", today ? { hour: "2-digit", minute: "2-digit" } : { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+};
+
+// ---------- Renk / kategori (uygulamayla ayni) ----------
+function colorFor(label) {
+  const l = label.toLocaleLowerCase("tr");
+  if (/boş port|bos port|empty|boş yuva/.test(l)) return "#FFB547";
+  if (/dolu port|connected/.test(l)) return "#3EE0A1";
+  if (/kablo|fiber/.test(l)) return "#A99BFF";
+  if (/su sızıntısı|duman|yangın/.test(l)) return "#FF5A6E";
+  if (/kabinet/.test(l)) return "#7C90A4";
+  return "#7FE7FF";
+}
+function kindOf(label) {
+  const l = label.toLocaleLowerCase("tr");
+  if (/boş port|empty/.test(l)) return "empty";
+  if (/dolu port|connected/.test(l)) return "used";
+  if (/kablo|fiber/.test(l)) return "cable";
+  if (/switch|router|firewall|patch|sunucu|server|ups|pdu|modem|access point|depolama|gateway|rack cihaz/.test(l)) return "dev";
+  return "other";
+}
+
+// ---------- Kutular ----------
+const canvas = $("boxes"), ctx = canvas.getContext("2d");
+function drawBoxes() {
+  const img = $("frame");
+  const W = canvas.clientWidth, H = canvas.clientHeight, dpr = devicePixelRatio || 1;
+  if (canvas.width !== Math.round(W * dpr)) { canvas.width = Math.round(W * dpr); canvas.height = Math.round(H * dpr); }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, W, H);
+  if (!aiOn || !lastDet || Date.now() - lastDetAt > 1500 || !img.naturalWidth) return;
+  // goruntunun kutu icindeki gercek alani (object-fit: contain)
+  const s = Math.min(W / img.naturalWidth, H / img.naturalHeight);
+  const iw = img.naturalWidth * s, ih = img.naturalHeight * s, ox = (W - iw) / 2, oy = (H - ih) / 2;
+  ctx.font = "700 9px " + getComputedStyle(document.body).getPropertyValue("--mono");
+  for (const b of lastDet.boxes || []) {
+    const x = ox + b.x1 * iw, y = oy + b.y1 * ih, w = (b.x2 - b.x1) * iw, h = (b.y2 - b.y1) * ih;
+    if (w < 2 || h < 2) continue;
+    const c = colorFor(b.label), k = Math.min(14, Math.min(w, h) * 0.3);
+    ctx.globalAlpha = .35; ctx.strokeStyle = c; ctx.lineWidth = .8; ctx.strokeRect(x, y, w, h);
+    ctx.globalAlpha = 1; ctx.lineWidth = 2; ctx.beginPath();
+    ctx.moveTo(x, y + k); ctx.lineTo(x, y); ctx.lineTo(x + k, y);
+    ctx.moveTo(x + w - k, y); ctx.lineTo(x + w, y); ctx.lineTo(x + w, y + k);
+    ctx.moveTo(x + w, y + h - k); ctx.lineTo(x + w, y + h); ctx.lineTo(x + w - k, y + h);
+    ctx.moveTo(x + k, y + h); ctx.lineTo(x, y + h); ctx.lineTo(x, y + h - k);
+    ctx.stroke();
+    const t = b.label.toLocaleUpperCase("tr"), tw = ctx.measureText(t).width + 8, ty = Math.max(0, y - 15);
+    ctx.fillStyle = c; ctx.fillRect(x, ty, tw, 13);
+    ctx.fillStyle = "#0B1219"; ctx.fillText(t, x + 4, ty + 10);
+  }
+}
+addEventListener("resize", drawBoxes);
+
+function onDetections(m) {
+  lastDet = m; lastDetAt = Date.now();
+  const objs = m.objects || {};
+  const n = { dev: 0, used: 0, empty: 0, cable: 0 };
+  for (const [k, v] of Object.entries(objs)) { const t = kindOf(k); if (t in n) n[t] += v; }
+  for (const [id, key] of [["cDev", "dev"], ["cUsed", "used"], ["cEmpty", "empty"], ["cCable", "cable"]]) {
+    $(id).querySelector("b").textContent = n[key]; $(id).classList.toggle("on", n[key] > 0);
+  }
+  $("objChips").innerHTML = Object.entries(objs).sort((a, b) => b[1] - a[1])
+    .map(([k, v]) => `<span class="chip"><i style="background:${colorFor(k)}"></i>${esc(k)} ×${v}</span>`).join("");
+  $("stMs").textContent = m.counts !== undefined && m.latency_ms != null && aiOn ? m.latency_ms + "ms" : "";
+  if (m.fps != null) hudFps = m.fps;
+  updateHud();
+  drawBoxes();
+}
+let hudFps = null, frames = 0, viewFps = 0;
+function updateHud() {
+  const h = $("hud");
+  h.textContent = `${viewFps} KARE/SN` + (aiOn && lastDet?.latency_ms != null ? `  ·  ANALİZ ${lastDet.latency_ms} MS` : "");
+}
+setInterval(() => {
+  viewFps = frames; frames = 0;
+  const live = Date.now() - lastFrameAt < 2500;
+  setSt("stGlass", live);
+  $("idle").hidden = live; $("frame").hidden = !live; $("hud").hidden = !live;
+  $("scanline").hidden = !live || reduceMotion;
+  updateHud();
+}, 1000);
+
+// ---------- Durum ----------
+function renderControls() {
+  setSt("stAi", aiOn);
+  const ai = $("aiBtn"); ai.textContent = aiOn ? "KUTULAR AÇIK" : "KUTULAR KAPALI"; ai.style.setProperty("--c", aiOn ? "var(--ice)" : "var(--muted)");
+  const au = $("autoBtn"); au.textContent = itAuto ? "OTOMATİK: AÇIK" : "OTOMATİK: KAPALI"; au.style.setProperty("--c", itAuto ? "var(--ok)" : "var(--muted)");
+  const isIt = models.ppe === false && models.faces === false && models.objects === true;
+  $("profTxt").innerHTML = isIt ? '<span style="color:var(--ok)">BİLGİ İŞLEM</span>' : '<span style="color:var(--warn)">GENEL (İSG)</span>';
+  $("profBtn").hidden = isIt;
+  const busy = current && !current.done && current.kind === "hw";
+  $("scanBtn").disabled = !ws || ws.readyState !== 1 || busy;
+  $("scanTxt").textContent = busy ? "ANALİZ EDİLİYOR" : "CİHAZI TARA";
+  $("scanIco").className = busy ? "spin" : ""; $("scanIco").textContent = busy ? "" : "◎";
+  const ebusy = current && !current.done && current.kind === "error";
+  $("errGlass").disabled = $("errPc").disabled = !!ebusy;
+  $("errGlass").textContent = ebusy ? "ANALİZ EDİLİYOR" : "GÖZLÜKLE HATAYI ANALİZ ET";
+}
+$("aiBtn").onclick = () => send({ type: "ai", on: !aiOn });
+$("autoBtn").onclick = () => send({ type: "it_auto", on: !itAuto });
+$("profBtn").onclick = () => send({ type: "profile", name: "it" });
+$("scanBtn").onclick = () => { send({ type: "it_scan" }); toast("Tarama başladı: canlı görüntüden fotoğraf alınıyor."); };
+$("errGlass").onclick = () => send({ type: "it_error", text: $("errNote").value.trim() });
+$("errPc").onclick = () => send({ type: "it_error", pc: true, text: $("errNote").value.trim() });
+
+// ---------- Rapor metni ----------
+function bodyOf(r) { return (r.text || "").replace(/\*\*/g, "").replace(/^\s*ÖZET:[^\n]*\n?/, ""); }
+function renderReport(text, streaming) {
+  const out = [];
+  for (const raw of text.split("\n")) {
+    const s = raw.trim(); if (!s) continue;
+    const i = s.indexOf(":");
+    if (!s.startsWith("-") && i > 0 && i <= 26 && s.slice(0, i).split(" ").length <= 3) {
+      const head = s.slice(0, i), rest = s.slice(i + 1).trim();
+      out.push(rest ? `<p><b class="mono" style="color:var(--ice);font-size:12px">${esc(head)}:</b> ${esc(rest)}</p>` : `<h4>${esc(head)}</h4>`);
+    } else {
+      out.push(`<p>${esc(s)}</p>`);
+    }
+  }
+  if (streaming) out.push('<span class="cursor"></span>');
+  return out.join("");
+}
+
+// ---------- Suren analiz ----------
+function renderCurrent() {
+  const c = current;
+  if (c && c.kind === "hw") {
+    $("curPanel").hidden = false;
+    $("curTitle").textContent = c.done ? "SON TARAMA" : "ANALİZ SÜRÜYOR";
+    $("curSecs").textContent = c.seconds ? c.seconds.toFixed(1) + " sn" : "";
+    $("curImg").src = c.image || "";
+    $("curSum").textContent = c.summary || "Cihaz inceleniyor…";
+    $("curMeta").innerHTML = [c.qr ? `<span class="qr">QR ${esc(c.qr)}</span>` : "", c.done ? "Ayrıntı Raporlar sekmesinde." : ""].filter(Boolean).join(" · ");
+  }
+  if (c && c.kind === "error") {
+    $("errCur").hidden = false;
+    $("errCurTitle").textContent = c.done ? "SONUÇ" : "ANALİZ SÜRÜYOR";
+    $("errCurSum").textContent = c.summary || "";
+    $("errCurText").innerHTML = renderReport(bodyOf(c), !c.done);
+  }
+  renderControls();
+}
+
+// ---------- Listeler ----------
+function card(r) {
+  return `<button class="rcard" data-id="${esc(r.id)}">
+    <img src="${esc(r.image)}" alt="" loading="lazy">
+    <div><h3>${esc(r.summary || "Rapor hazırlanıyor…")}</h3>
+    <div class="meta">${fmtTime(r.time)}${r.place ? " · " + esc(r.place) : ""}</div>
+    ${r.qr ? `<div class="meta"><span class="qr">QR ${esc(r.qr)}</span></div>` : ""}</div></button>`;
+}
+function renderLists() {
+  const hw = history.filter((r) => r.kind === "hw"), er = history.filter((r) => r.kind === "error");
+  $("reportList").innerHTML = hw.length ? hw.map(card).join("")
+    : '<div class="panel empty"><b>Henüz rapor yok</b>Tarama sekmesinde bir switch\'e, kabinete ya da sunucuya bakıp “Cihazı tara”ya bas.</div>';
+  $("errList").innerHTML = er.length ? er.map(card).join("") : '<p class="empty">Henüz hata analizi yok.</p>';
+  document.querySelectorAll(".rcard").forEach((b) => b.onclick = () => openReport(b.dataset.id));
+}
+function openReport(id) {
+  const r = history.find((x) => x.id === id) || (current && current.id === id ? current : null);
+  if (!r) return;
+  $("dImg").src = r.image; $("dOpen").href = r.image;
+  $("dKind").textContent = r.kind === "error" ? "HATA ANALİZİ" : "CİHAZ RAPORU";
+  $("dSum").textContent = r.summary || "";
+  $("dUrg").textContent = r.urgent ? "ACİL: " + r.urgent : "";
+  $("dMeta").textContent = [fmtTime(r.time), r.seconds ? r.seconds.toFixed(1) + " sn" : "", r.place || "", r.qr ? "QR " + r.qr : ""].filter(Boolean).join(" · ");
+  $("dText").innerHTML = renderReport(bodyOf(r), false);
+  $("dlg").showModal();
+}
+$("dClose").onclick = () => $("dlg").close();
+$("dlg").onclick = (e) => { if (e.target === $("dlg")) $("dlg").close(); };
+
+function renderQr(last) {
+  if (last) {
+    const it = last.item;
+    $("lastQr").innerHTML = `<div class="panel-h"><span>SON OKUNAN</span><span>${it ? "envanterde" : "envanterde yok"}</span></div>
+      <div class="mono" style="color:var(--ice);font-size:15px;margin-bottom:10px;word-break:break-all">${esc(last.text)}</div>
+      ${it ? `<dl class="kv">${[["AD", it.ad], ["KONUM", it.konum], ["IP", it.ip], ["NOT", it.not]].filter((x) => x[1]).map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join("")}</dl>`
+           : '<p class="hint">Bu kod envanter listesinde kayıtlı değil. PC\'de vision/inventory.json dosyasına eklenebilir.</p>'}`;
+  }
+  $("qrCount").textContent = qrs.length;
+  $("qrList").innerHTML = qrs.length ? qrs.map((q) => `<div class="qrrow">
+      ${q.image ? `<img src="${esc(q.image)}" alt="" loading="lazy">` : '<img alt="">'}
+      <div><div style="font-weight:600">${esc(q.item?.ad || q.text)}</div>
+      ${q.item?.ad ? `<div class="meta"><span class="qr">${esc(q.text)}</span></div>` : ""}
+      <div class="meta">${fmtTime(q.time)}${q.item?.ip ? " · " + esc(q.item.ip) : ""}${q.item?.konum || q.place ? " · " + esc(q.item?.konum || q.place) : ""}</div></div></div>`).join("")
+    : '<p class="empty">Henüz QR okunmadı.</p>';
+}
+
+// ---------- Baglanti ----------
+function connect() {
+  ws = new WebSocket(`ws://${location.host}/view`);
+  ws.binaryType = "blob";
+  ws.onopen = () => { setSt("stSrv", true); send({ type: "hello" }); renderControls(); };
+  ws.onclose = () => { setSt("stSrv", false); renderControls(); setTimeout(connect, 1000); };
+  ws.onmessage = (ev) => {
+    if (typeof ev.data !== "string") {
+      frames++; lastFrameAt = Date.now();
+      const url = URL.createObjectURL(ev.data), img = $("frame");
+      img.onload = () => { if (lastUrl) URL.revokeObjectURL(lastUrl); lastUrl = url; drawBoxes(); };
+      img.src = url;
+      return;
+    }
+    const m = JSON.parse(ev.data);
+    switch (m.type) {
+      case "detections": onDetections(m); break;
+      case "ai_state": aiOn = !!m.on; renderControls(); drawBoxes(); break;
+      case "models": models = Object.fromEntries((m.items || []).map((i) => [i.key, i.on])); renderControls(); break;
+      case "it_state": itAuto = !!m.auto; renderControls(); break;
+      case "it_event":
+        if (m.event === "start") current = { ...m, done: false };
+        else if (current && current.id === m.id) {
+          Object.assign(current, Object.fromEntries(Object.entries(m).filter(([k, v]) => v !== "" && v != null)));
+          if (m.event === "done") current.done = true;
+        }
+        renderCurrent();
+        break;
+      case "it_list": history = m.items || []; renderLists(); break;
+      case "it_qr": renderQr({ text: m.text, item: m.item }); break;
+      case "qr_list": qrs = m.items || []; renderQr(null); break;
+      case "announce": toast(m.text); break;
+    }
+  };
+}
+renderControls();
+connect();
+</script>
+</body>
+</html>

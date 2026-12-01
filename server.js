@@ -35,7 +35,9 @@ const server = http.createServer((req, res) => {
   const urlPath = decodeURIComponent(req.url.split("?")[0]);
   const prefix = Object.keys(DIRS).find((p) => urlPath.startsWith(p));
   const baseDir = prefix ? DIRS[prefix] : PUBLIC_DIR;
-  const file = urlPath === "/" ? "index.html" : urlPath.slice(prefix ? prefix.length : 1);
+  // /netsight -> bilgi islem paneli (NetSight web)
+  const alias = { "/": "index.html", "/netsight": "netsight/index.html", "/netsight/": "netsight/index.html" };
+  const file = alias[urlPath] || urlPath.slice(prefix ? prefix.length : 1);
   const full = path.normalize(path.join(baseDir, file));
   if (!full.startsWith(baseDir)) {
     res.writeHead(403).end();
