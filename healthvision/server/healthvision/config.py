@@ -1,0 +1,63 @@
+"""Yapilandirma. Oncelik: ortam degiskeni (HV_*) > data/settings.json > varsayilan."""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+
+from pydantic import BaseModel, Field
+
+ROOT = Path(__file__).resolve().parents[2]  # ...\healthvision
+DATA = Path(os.environ.get("HV_DATA", ROOT / "data"))
+MODELS = Path(os.environ.get("HV_MODELS", ROOT / "models"))
+TOOLS = ROOT / ".tools"
+SETTINGS_FILE = DATA / "settings.json"
+
+
+class Settings(BaseModel):
+    # Ag: telefon TLS portuna baglanir, panel yalnizca bu bilgisayardan acilir
+    tls_port: int = 8443
+    panel_port: int = 8101
+    # Mevcut GlassBridge yayinini da kaynak olarak dinle (node server.js /view)
+    relay_enabled: bool = False
+    relay_url: str = "ws://127.0.0.1:8000/view"
+
+    # Algilama / yakalama
+    detect_fps: float = 8.0
+    detect_min_conf: float = 0.55
+    stable_hits: int = 4  # son `stable_window` karede en az bu kadar ayni belge
+    stable_window: int = 6
+    min_quality: float = 0.45
+    photo_timeout_s: float = 6.0
+    low_quality_hint_s: float = 4.0
+
+    # Konusma modeli
+    llm_enabled: bool = True
+    llm_url: str = "http://127.0.0.1:8102"
+    llm_ctx: int = 6144
+
+    # Bildirim
+    speech_detail: str = Field("detailed", pattern="^(short|detailed)$")
+
+
+def load_settings() -> Settings:
+    data: dict = {}
+    if SETTINGS_FILE.exists():
+        try:
+            data = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
+        except ValueError:
+            data = {}
+    for name in Settings.model_fields:
+        env = os.environ.get("HV_" + name.upper())
+        if env is not None:
+            data[name] = env
+    return Settings(**data)
+
+
+def save_settings(s: Settings) -> None:
+    DATA.mkdir(parents=True, exist_ok=True)
+    SETTINGS_FILE.write_text(s.model_dump_json(indent=2), encoding="utf-8")
+
+
+settings = load_settings()

@@ -1,0 +1,26 @@
+# Saglik verisi, gizli anahtarlar, modeller ve yerel araclar ASLA depoya girmez
+# (depo README'ye gore herkese acik: public)
+.tools/
+.venv/
+data/
+models/
+build/
+training/runs/
+training/datasets/
+training/cache/
+*.log
+__pycache__/
+.pytest_cache/
+
+# Gizli bilgiler
+.env
+*.key
+*.pem
+*.pfx
+secrets/
+
+# iOS derleme ciktilari
+ios/build/
+ios/Payload/
+ios/*.ipa
+ios/*.xcodeproj/

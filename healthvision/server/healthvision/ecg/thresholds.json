@@ -1,0 +1,132 @@
+{
+ "AF": {
+  "enabled": true,
+  "source": "rhythm",
+  "threshold": 0.7293,
+  "auc": 0.973,
+  "sens": 0.892,
+  "spec": 0.957,
+  "test_pos": 83,
+  "test_neg": 514
+ },
+ "AFL": {
+  "enabled": true,
+  "source": "rhythm",
+  "threshold": 0.4064,
+  "auc": 0.968,
+  "sens": 0.9,
+  "spec": 0.972,
+  "test_pos": 30,
+  "test_neg": 567
+ },
+ "PVC": {
+  "enabled": true,
+  "source": "rhythm",
+  "threshold": 0.8484,
+  "auc": 0.923,
+  "sens": 0.836,
+  "spec": 0.964,
+  "test_pos": 67,
+  "test_neg": 530
+ },
+ "PAC": {
+  "enabled": true,
+  "source": "rhythm",
+  "threshold": 0.5813,
+  "auc": 0.969,
+  "sens": 0.78,
+  "spec": 0.969,
+  "test_pos": 41,
+  "test_neg": 556
+ },
+ "AVB1": {
+  "enabled": false,
+  "source": "rhythm",
+  "threshold": 0.0051,
+  "auc": 0.695,
+  "sens": 0.154,
+  "spec": 0.961,
+  "test_pos": 65,
+  "test_neg": 532
+ },
+ "AVB23": {
+  "enabled": false,
+  "source": "beats",
+  "threshold": 0.0862,
+  "auc": 0.909,
+  "sens": 0.4,
+  "spec": 0.971,
+  "test_pos": 15,
+  "test_neg": 582
+ },
+ "RBBB": {
+  "enabled": true,
+  "source": "beats",
+  "threshold": 0.9761,
+  "auc": 0.977,
+  "sens": 0.872,
+  "spec": 0.962,
+  "test_pos": 47,
+  "test_neg": 550
+ },
+ "LBBB": {
+  "enabled": true,
+  "source": "beats",
+  "threshold": 0.3266,
+  "auc": 0.987,
+  "sens": 0.976,
+  "spec": 0.966,
+  "test_pos": 42,
+  "test_neg": 555
+ },
+ "LAFB": {
+  "enabled": true,
+  "source": "beats",
+  "threshold": 0.0991,
+  "auc": 0.956,
+  "sens": 0.548,
+  "spec": 0.966,
+  "test_pos": 62,
+  "test_neg": 535
+ },
+ "LVH": {
+  "enabled": false,
+  "source": "beats",
+  "threshold": 0.903,
+  "auc": 0.866,
+  "sens": 0.253,
+  "spec": 0.952,
+  "test_pos": 79,
+  "test_neg": 503
+ },
+ "IMI": {
+  "enabled": false,
+  "source": "beats",
+  "threshold": 0.0564,
+  "auc": 0.84,
+  "sens": 0.207,
+  "spec": 0.967,
+  "test_pos": 82,
+  "test_neg": 483
+ },
+ "ASMI": {
+  "enabled": true,
+  "source": "beats",
+  "threshold": 0.7535,
+  "auc": 0.936,
+  "sens": 0.661,
+  "spec": 0.975,
+  "test_pos": 118,
+  "test_neg": 447
+ },
+ "LQT": {
+  "enabled": false,
+  "source": "beats",
+  "threshold": 0.0437,
+  "auc": 0.864,
+  "sens": 0.355,
+  "spec": 0.952,
+  "test_pos": 31,
+  "test_neg": 566
+ }
+}

@@ -1,0 +1,162 @@
+"""Isci sureclerinde calisan servis nesneleri (worker.Worker tarafindan kurulur)."""
+
+from __future__ import annotations
+
+from dataclasses import asdict
+
+import cv2
+import numpy as np
+
+from .imaging import crop, decode, encode_jpeg, find_quad, rotate, warp_quad
+
+
+def release_memory() -> None:
+    """Sayisallastirma tepe noktasinda ~4 GB RAM kullaniyor; is bitince isletim sistemine geri ver."""
+    import ctypes
+    import gc
+
+    gc.collect()
+    k = ctypes.windll.kernel32
+    k.GetCurrentProcess.restype = ctypes.c_void_p
+    k.SetProcessWorkingSetSize.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_size_t]
+    k.SetProcessWorkingSetSize(k.GetCurrentProcess(), ctypes.c_size_t(-1).value, ctypes.c_size_t(-1).value)
+
+
+class OcrService:
+    """Laboratory OCR Service + genel belge OCR."""
+
+    def __init__(self) -> None:
+        from .labs.ocr import OcrEngine
+
+        self.eng = OcrEngine()
+        self.eng.load()
+
+    def health(self) -> dict:
+        return self.eng.health()
+
+    def lines(self, data: bytes, box=None) -> list[str]:
+        """Yalnizca metin satirlari (EKG kalibrasyonu / cihaz degerleri icin)."""
+        from .ecg.pipeline import read_calibration
+        from .labs.parser import group_rows
+
+        img = decode(data)
+        if box is not None:
+            img = crop(img, box, pad=0.05)
+        k = 2200 / max(img.shape[:2])  # kenar yazisi icin yeterli
+        img = cv2.resize(img, None, fx=k, fy=k, interpolation=cv2.INTER_AREA) if k < 1 else img
+        page, words, _ = self._upright(img)
+        text = lambda ws: ["  ".join(w.text for w in r) for r in group_rows([w for w in ws if w.score > 0.5])]  # noqa: E731
+        out = text(words)
+        if read_calibration(out)["speed"] is None:
+            # Hiz yazisi en kucuk yazidir ve kenarlardadir: alt ve ust seritleri buyutup yeniden oku
+            h, w = page.shape[:2]
+            for strip in (page[int(0.8 * h):], page[: int(0.22 * h)]):
+                k = min(3.0, 3600 / w)
+                if k > 1.15:
+                    out += text(self.eng.read(cv2.resize(strip, None, fx=k, fy=k, interpolation=cv2.INTER_CUBIC)))
+                if read_calibration(out)["speed"] is not None:
+                    break
+        return out
+
+    def _upright(self, img: np.ndarray) -> tuple[np.ndarray, list, int]:
+        """Sayfayi dik konuma getir. Dikey kutular cogunluktaysa 90/270, guven dusukse 180 denenir."""
+        words = self.eng.read(img)
+        long_ = [w for w in words if len(w.text) >= 4]
+        tall = np.mean([w.box[3] - w.box[1] > 1.5 * (w.box[2] - w.box[0]) for w in long_]) if long_ else 0.0
+        conf = float(np.mean([w.score for w in words])) if words else 0.0
+        if tall < 0.5 and conf > 0.75:
+            return img, words, 0
+        best = (conf * len(words) * (0.3 if tall >= 0.5 else 1.0), img, words, 0)
+        for k in (1, 3) if tall >= 0.5 else (2,):
+            im = np.ascontiguousarray(np.rot90(img, k))
+            ws = self.eng.read(im)
+            sc = sum(w.score for w in ws)
+            if sc > best[0]:
+                best = (sc, im, ws, k)
+        return best[1], best[2], best[3]
+
+    @staticmethod
+    def _safe_quad(img: np.ndarray, words: list) -> np.ndarray | None:
+        """Kagit koseleri yalnizca HICBIR yaziyi kesmiyorsa ve kenar egimi satir egimiyle uyumluysa kullanilir."""
+        q = find_quad(img)
+        if q is None:
+            return None
+        pts = [p for w in words for p in ((w.box[0], w.cy), (w.box[2], w.cy))]
+        if any(cv2.pointPolygonTest(q.astype(np.float32), p, True) < -0.004 * max(img.shape) for p in pts):
+            return None
+        tl, tr, br, bl = q
+        top, bot = (tr[1] - tl[1]) / max(1, tr[0] - tl[0]), (br[1] - bl[1]) / max(1, br[0] - bl[0])
+        wide = sorted((w for w in words if w.box[2] - w.box[0] > 3 * w.h), key=lambda w: w.cy)
+        if len(wide) < 4:
+            return None
+        n = max(2, len(wide) // 4)
+        ok = abs(np.median([w.slope for w in wide[:n]]) - top) < 0.05 and abs(np.median([w.slope for w in wide[-n:]]) - bot) < 0.05
+        return q if ok else None
+
+    def lab(self, data: bytes, box) -> dict:
+        """Tahlil raporu -> yapilandirilmis sonuc. Geometri kagit kenarindan degil yazi satirlarindan bulunur."""
+        from .labs.parser import parse_report
+
+        img = decode(data)
+        page, words, rot = self._upright(crop(img, box, pad=0.03) if box is not None else img)
+        wide = [w for w in words if w.box[2] - w.box[0] > 3 * w.h]
+        slope = float(np.median([w.slope for w in wide])) if wide else 0.0
+        quad = self._safe_quad(page, words)
+        if quad is not None:
+            page = warp_quad(page, quad)
+            words = self.eng.read(page)
+        elif abs(slope) > 0.012:
+            page = rotate(page, float(np.degrees(np.arctan(slope))))
+            words = self.eng.read(page)
+        rep = parse_report(words, self.eng.second_reader(page))
+        h, w = page.shape[:2]
+        # Kaynak fotograftaki yazi yuksekligi: cok kucukse hicbir deger tek basina guvenilir degildir
+        px = float(np.median([x.h for x in words])) if words else 0.0
+        if px and px < 11:
+            rep.warnings.append("Yazı çok küçük görünüyor; belgeyi daha yakından yeniden tarayın")
+            for r in rep.results:
+                if r.flag not in ("unreadable",):
+                    r.issues.append("small_text")
+                    r.flag, r.color = "needs_review", "yellow"
+        res = []
+        for r in rep.results:
+            d = r.dict()
+            if r.box:
+                d["box"] = [round(r.box[0] / w, 4), round(r.box[1] / h, 4), round(r.box[2] / w, 4), round(r.box[3] / h, 4)]
+            res.append(d)
+        return {"results": res, "unmapped": rep.unmapped, "subtype": rep.subtype, "sample_date": rep.sample_date, "result_date": rep.result_date,
+                "patient": rep.patient, "text": rep.text, "warnings": rep.warnings, "corrected": encode_jpeg(page), "rotated": rot * 90,
+                "skew_deg": round(float(np.degrees(np.arctan(slope))), 1), "perspective": quad is not None, "text_px": round(px, 1),
+                "ocr_confidence": round(float(np.mean([x.score for x in words])), 3) if words else 0.0, "second_engine": self.eng.second_available,
+                "ocr_ms": self.eng.last_ms}
+
+class EcgService:
+    """ECG Digitization + Analysis Service."""
+
+    def __init__(self, device: str | None = None) -> None:
+        from .ecg.classify import Classifier
+        from .ecg.digitizer import Digitizer
+
+        self.dz = Digitizer(device)
+        self.clf = Classifier("cpu")  # ~0,3 sn; VRAM LLM'e kalsin
+
+    def digitize(self, rid: str, data: bytes, box) -> dict:
+        """Fotograftan sinyal cikar."""
+        img = decode(data)
+        if box is not None:
+            img = crop(img, box, pad=0.04)  # perspektifi sayisallastirici kendi izgarasindan duzeltir
+        d = self.dz.run(img)
+        release_memory()
+        return {"ms": d.ms, "device": d.device, "layout": d.layout, "aligned": encode_jpeg(d.aligned), "rows": d.rows, "segments": [asdict(s) for s in d.segments],
+                "meta": {"layout": d.layout, "layout_cost": d.layout_cost, "coverage": d.coverage, "issues": d.issues, "px_per_mm": d.px_per_mm}}
+
+    def analyze(self, rows: np.ndarray, segments: list[dict], meta: dict, lines: list[str], confirmed: dict | None = None) -> dict:
+        from .ecg.digitizer import Digital, Segment
+        from .ecg.pipeline import analyze
+
+        d = Digital(rows, [Segment(**s) for s in segments], meta["layout"], meta["layout_cost"], tuple(meta["px_per_mm"]), np.zeros((1, 1, 3), np.uint8),
+                    meta["coverage"], meta.get("ms", 0), meta.get("device", ""), 0, list(meta["issues"]))
+        out = analyze(d, lines, self.clf, confirmed)
+        if "_segments" in out:
+            out["_segments"] = [asdict(s) for s in out["_segments"]]
+        return out

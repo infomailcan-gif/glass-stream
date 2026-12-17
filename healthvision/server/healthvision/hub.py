@@ -1,0 +1,387 @@
+"""Servisleri bir araya getirir: kare akisi, yakalama, analiz, bildirim, LLM sureci, saglik durumu."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import secrets
+import subprocess
+import threading
+import time
+import uuid
+from collections import deque
+
+from . import __version__, explain, hardware, modelstore
+from .archive import Archive
+from .capture import Capture, CaptureEngine, Detection
+from .config import MODELS, Settings
+from .conversation import Conversation
+from .imaging import decode
+from .pipeline import Pipeline
+from .security import Devices, Vault, ensure_certificate
+from .speech import SpeechToText, TextToSpeech
+from .worker import Worker
+
+
+class LatestFrame:
+    """Tek yuvali kare tamponu: yavas kalinirsa eski kare ATILIR, gecikme birikmez."""
+
+    def __init__(self) -> None:
+        self._c = threading.Condition()
+        self._v = None
+        self.received = self.dropped = 0
+
+    def put(self, jpeg: bytes, seq: int | None) -> None:
+        with self._c:
+            self.received += 1
+            self.dropped += self._v is not None
+            self._v = (jpeg, seq, time.time())
+            self._c.notify()
+
+    def take(self, timeout: float):
+        with self._c:
+            if self._v is None:
+                self._c.wait(timeout)
+            v, self._v = self._v, None
+            return v
+
+
+def _kill_on_close_job() -> int | None:
+    """Ana surec nasil kapanirsa kapansin (cokme dahil) llama-server'i da kapatan Windows is nesnesi."""
+    import ctypes
+    from ctypes import wintypes as wt
+
+    class Basic(ctypes.Structure):
+        _fields_ = [("a", ctypes.c_int64), ("b", ctypes.c_int64), ("LimitFlags", wt.DWORD), ("c", ctypes.c_size_t), ("d", ctypes.c_size_t), ("e", wt.DWORD),
+                    ("f", ctypes.c_size_t), ("g", wt.DWORD), ("h", wt.DWORD)]
+
+    class Ext(ctypes.Structure):
+        _fields_ = [("basic", Basic), ("io", ctypes.c_uint64 * 6), ("m", ctypes.c_size_t * 4)]
+
+    k = ctypes.windll.kernel32
+    k.CreateJobObjectW.restype = ctypes.c_void_p
+    job = k.CreateJobObjectW(None, None)
+    if not job:
+        return None
+    x = Ext()
+    x.basic.LimitFlags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    return job if k.SetInformationJobObject(ctypes.c_void_p(job), 9, ctypes.byref(x), ctypes.sizeof(x)) else None
+
+
+class LlmServer:
+    """llama.cpp (Vulkan) alt sureci. Yalnizca 127.0.0.1'i dinler, rastgele anahtar ister."""
+
+    def __init__(self, cfg: Settings) -> None:
+        self.cfg, self.key, self.proc, self.error, self.device = cfg, secrets.token_urlsafe(24), None, None, None
+        self.layers, self.warm_s = 0, None
+
+    def start(self) -> None:
+        exe = next((MODELS / "llama-cpp" / "bin").rglob("llama-server.exe"), None)
+        gguf = MODELS / "llm" / "model.gguf"
+        if not self.cfg.llm_enabled or exe is None or not gguf.exists():
+            self.error = "LLM kapali ya da model indirilmemis"
+            return
+        port = self.cfg.llm_url.rsplit(":", 1)[1].strip("/")
+        self.device = self._pick_device(str(exe))
+        cmd = [str(exe), "-m", str(gguf), "-c", str(self.cfg.llm_ctx), "--host", "127.0.0.1", "--port", port, "--reasoning", "off", "-np", "1", "--no-webui"]
+        self.layers = self._gpu_layers() if self.device else 0
+        cmd += ["--device", self.device, "-ngl", str(self.layers)] if self.layers else ["--device", "none", "-ngl", "0"]
+        log = open(self.cfg_dir() / "llm.log", "wb")
+        self._job = _kill_on_close_job()
+        self.proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, env={**os.environ, "LLAMA_API_KEY": self.key},
+                                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        if self._job:
+            import ctypes
+
+            ctypes.windll.kernel32.AssignProcessToJobObject(ctypes.c_void_p(self._job), ctypes.c_void_p(int(self.proc._handle)))
+
+    @staticmethod
+    def _gpu_layers() -> int:
+        """Katman basina ~56 MB + ~420 MB sabit (olculdu). EKG iscisine ~2,2 GB birakilir.
+
+        Daha azi birakilinca Windows modeli paylasilan bellege itiyor: 30 katmanda 4 tok/sn, 22 katmanda
+        22 tok/sn (training/tune_llm.py, EKG iscisi yukluyken).
+        """
+        if os.environ.get("HV_LLM_GPU_LAYERS"):
+            return int(os.environ["HV_LLM_GPU_LAYERS"])
+        free = (hardware.gpu_info() or {}).get("vram_free_mb") or 0
+        return max(0, min(42, int((free - int(os.environ.get("HV_LLM_VRAM_FREE", "2250")) - 420) / 56)))
+
+    def warm_up(self) -> None:
+        """Ilk istekte Vulkan golgelendiricileri derlenir (bu kartta ~90 sn). Kullanici beklemesin diye acilista yapilir."""
+        import httpx
+
+        from .conversation import SYSTEM
+
+        for _ in range(240):
+            if self.proc is None or self.proc.poll() is not None:
+                return
+            try:
+                if httpx.get(self.cfg.llm_url + "/health", timeout=2).status_code == 200:
+                    break
+            except httpx.HTTPError:
+                pass
+            time.sleep(0.5)
+        try:
+            t0 = time.time()
+            httpx.post(self.cfg.llm_url + "/v1/chat/completions", headers={"Authorization": f"Bearer {self.key}"}, timeout=300,
+                       json={"messages": [{"role": "system", "content": SYSTEM * 2}, {"role": "user", "content": "Merhaba"}], "max_tokens": 8, "cache_prompt": True,
+                             "chat_template_kwargs": {"enable_thinking": False}})
+            self.warm_s = round(time.time() - t0, 1)
+        except httpx.HTTPError as e:
+            self.error = repr(e)[:200]
+
+    @staticmethod
+    def cfg_dir():
+        from .config import DATA
+
+        (DATA / "logs").mkdir(parents=True, exist_ok=True)
+        return DATA / "logs"
+
+    @staticmethod
+    def _pick_device(exe: str) -> str | None:
+        """NVIDIA Vulkan aygitini sec (tumlesik Intel'i degil)."""
+        try:
+            out = subprocess.run([exe, "--list-devices"], capture_output=True, text=True, timeout=30, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            for ln in (out.stdout + out.stderr).splitlines():
+                if "NVIDIA" in ln and ":" in ln:
+                    return ln.split(":")[0].strip()
+        except (OSError, subprocess.SubprocessError):
+            pass
+        return None
+
+    def stop(self) -> None:
+        if self.proc and self.proc.poll() is None:
+            self.proc.terminate()
+            try:
+                self.proc.wait(5)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+
+    def health(self) -> dict:
+        alive = self.proc is not None and self.proc.poll() is None
+        return {"running": alive, "warm": self.warm_s is not None, "warm_s": self.warm_s, "device": self.device, "gpu_layers": self.layers, "error": self.error}
+
+
+class Hub:
+    def __init__(self, cfg: Settings) -> None:
+        self.cfg, self.vault, self.devices = cfg, Vault(), Devices()
+        self.cert, self.cert_key, self.fingerprint = ensure_certificate()
+        self.archive = Archive(self.vault)
+        self.ocr, self.ecg = Worker("ocr", "healthvision.workers:OcrService"), Worker("ecg", "healthvision.workers:EcgService")
+        self.pipe = Pipeline(self.archive, self.ocr, self.ecg, self._on_pipeline, lambda cid: self.engine.forget(cid))
+        self.stt, self.tts, self.llm = SpeechToText(), TextToSpeech(), LlmServer(cfg)
+        self.conv = Conversation(self.archive, cfg.llm_url, self.llm.key)
+        self.frames = LatestFrame()
+        self.engine = CaptureEngine(cfg, self._request_photo, self._on_capture, self._on_capture_event, self.archive.new_id)
+        self.detector, self.detector_error = None, None
+        self.session: dict | None = None
+        self.loop: asyncio.AbstractEventLoop | None = None
+        self.mobiles: dict[int, dict] = {}  # id -> {"q": Queue, "caps": set, "panel": bool}
+        self.sources = self.answering = 0
+        self.relay_state = "off"
+        self.lat = {"decode": 0.0, "detect": 0.0, "frame_age": 0.0}
+        self.proc_times: deque[float] = deque(maxlen=40)
+        self.ingest_times: deque[float] = deque(maxlen=60)
+        self.last_detection: dict | None = None
+        self.last_jpeg: bytes | None = None
+        self._said: dict[str, float] = {}
+        self._stop = threading.Event()
+
+    # ------------------------------------------------------------ yasam dongusu
+    def start(self) -> None:
+        self.loop = asyncio.get_running_loop()
+        threading.Thread(target=self._boot_llm, daemon=True).start()
+        self.ocr.start_async()
+        self.ecg.start_async()
+        threading.Thread(target=self._boot, daemon=True).start()
+        threading.Thread(target=self._detect_loop, daemon=True, name="detect").start()
+
+    def _boot_llm(self) -> None:
+        self.llm.start()
+        self.llm.warm_up()
+        self.push_state()
+
+    def _boot(self) -> None:
+        try:
+            from .detector import DocumentDetector
+
+            self.detector = DocumentDetector()
+        except Exception as e:
+            self.detector_error = repr(e)[:200]
+        try:
+            self.stt.load()
+        except Exception as e:
+            self.stt.error = repr(e)[:200]
+        self.push_state()
+
+    def stop(self) -> None:
+        self._stop.set()
+        self.llm.stop()
+        self.ocr.stop()
+        self.ecg.stop()
+        self.archive.close()
+
+    # ------------------------------------------------------------ yayin
+    def emit(self, msg: dict, only_panel: bool = False) -> None:
+        """Her is parcacigindan guvenle cagrilabilir."""
+        if self.loop is None or self.loop.is_closed():
+            return
+        text = json.dumps(msg, ensure_ascii=False, default=str)
+        self.loop.call_soon_threadsafe(self._fanout, text, msg.get("type") == "hv_live", only_panel)
+
+    def _fanout(self, text: str, lossy: bool, only_panel: bool) -> None:
+        for m in self.mobiles.values():
+            if only_panel and not m["panel"]:
+                continue
+            q: asyncio.Queue = m["q"]
+            if lossy and q.qsize() > 4:
+                continue  # yavas istemci: canli durum mesaji atlanir, kayit / sesli bildirim atlanmaz
+            if q.qsize() < 500:
+                q.put_nowait(text)
+
+    def speak(self, text: str, level: str = "info", dedupe_s: float = 20) -> None:
+        now = time.time()
+        if now - self._said.get(text, 0) < dedupe_s:
+            return
+        self._said = {k: t for k, t in self._said.items() if now - t < 300}
+        self._said[text] = now
+        self.emit({"type": "hv_speak", "id": uuid.uuid4().hex[:10], "text": text, "level": level, "time": now})
+
+    # ------------------------------------------------------------ oturum
+    def start_session(self, source: str) -> dict:
+        self.engine.reset()
+        self.session = {"id": uuid.uuid4().hex[:10], "started": time.time(), "source": source, "captures": 0}
+        self.push_state()
+        return self.session
+
+    def stop_session(self) -> None:
+        self.session, self.last_detection, self.last_jpeg = None, None, None
+        self.engine.reset()
+        self.push_state()
+
+    def on_frame(self, jpeg: bytes, seq: int | None) -> None:
+        self.ingest_times.append(time.time())
+        if self.session:  # oturum yoksa kare islenmez ve tutulmaz
+            self.frames.put(jpeg, seq)
+
+    @staticmethod
+    def _rate(d: deque) -> float:
+        now = time.time()
+        r = [t for t in list(d) if now - t < 3]
+        return round((len(r) - 1) / (r[-1] - r[0]), 1) if len(r) > 2 and r[-1] > r[0] else 0.0
+
+    # ------------------------------------------------------------ algilama dongusu
+    def _detect_loop(self) -> None:
+        while not self._stop.is_set():
+            v = self.frames.take(0.5)
+            if v is None or self.session is None or self.detector is None:
+                continue
+            jpeg, seq, t_in = v
+            t0 = time.perf_counter()
+            try:
+                img = decode(jpeg)
+                if img is None:
+                    continue
+                t1 = time.perf_counter()
+                dets = self.detector(img)
+                t2 = time.perf_counter()
+                st = self.engine.on_frame(jpeg, img, dets)
+            except Exception as e:  # tek kare hatasi akisi durdurmasin
+                self.detector_error = repr(e)[:200]
+                continue
+            self.last_jpeg = jpeg
+            self.proc_times.append(time.time())
+            for k, x in (("decode", (t1 - t0) * 1000), ("detect", (t2 - t1) * 1000), ("frame_age", (time.time() - t_in) * 1000)):
+                self.lat[k] = round(0.8 * self.lat[k] + 0.2 * x, 1) if self.lat[k] else round(x, 1)
+            self.last_detection = st
+            self.emit({"type": "hv_live", "seq": seq, **st, "latency": self.lat, "fps": {"in": self._rate(self.ingest_times), "ai": self._rate(self.proc_times)}})
+            rest = 1 / (3.0 if self.answering else self.cfg.detect_fps) - (time.perf_counter() - t0)
+            if rest > 0:
+                self._stop.wait(rest)
+
+    # ------------------------------------------------------------ yakalama geri cagrilari
+    def _request_photo(self, cid: str) -> bool:
+        ok = any("photo" in m["caps"] for m in self.mobiles.values()) and (self.session or {}).get("source") == "phone"
+        if ok:
+            self.emit({"type": "hv_capture_request", "id": cid})
+        return ok
+
+    def photo(self, cid: str, data: bytes) -> bool:
+        img = decode(data)
+        det = None
+        if img is not None and self.detector is not None:
+            det = next((d for d in self.detector(img) if d.conf >= 0.35), None)
+        return self.engine.on_photo(cid, data, img, det)
+
+    def upload(self, data: bytes, kind: str) -> str:
+        """Elle yukleme (panel / test): algila ve dogrudan analiz et."""
+        img = decode(data)
+        if img is None:
+            raise ValueError("Görüntü dosyası okunamadı")
+        dets = self.detector(img) if self.detector else []
+        d = dets[0] if dets else None
+        if kind in ("ecg", "lab", "document"):
+            d = next((x for x in dets if x.cls == kind), None) or Detection(kind, 0.0, (0.0, 0.0, 1.0, 1.0))
+        if d is None:
+            raise LookupError("Görüntüde EKG ya da tahlil belgesi bulunamadı")
+        cid = self.archive.new_id(d.cls)
+        box = None if d.conf == 0 else d.box
+        self.emit({"type": "hv_event", "event": "detected", "capture": cid, "cls": d.cls})
+        if not self.pipe.submit(Capture(cid, d.cls, d.conf, box, data, "upload", time.time())):
+            raise OverflowError("Analiz kuyruğu dolu")
+        return cid
+
+    def _on_capture(self, cap: Capture) -> None:
+        if self.session:
+            self.session["captures"] += 1
+        self.emit({"type": "hv_event", "event": "captured", "capture": cap.id, "cls": cap.cls, "source": cap.source, "quality": cap.quality.dict() if cap.quality else None})
+        self.pipe.submit(cap)
+
+    def _on_capture_event(self, ev: str, d: dict) -> None:
+        self.emit({"type": "hv_event", "event": ev, **d})
+        if ev == "detected":
+            self.speak(explain.say_detected(d["cls"]), dedupe_s=4)
+        elif ev == "low_quality":
+            self.speak(explain.say_low_quality(d["reasons"]), dedupe_s=15)
+
+    def _on_pipeline(self, ev: str, d: dict) -> None:
+        if ev == "record":
+            rec = d["record"]
+            self.emit({"type": "hv_record", "record": rec})
+            urgent = rec["kind"] == "ecg" and any(f.get("urgent") for f in rec["ecg"].get("findings", []))
+            self.speak(explain.say_result(rec, self.cfg.speech_detail), "attention" if urgent else "info", dedupe_s=1)
+        else:
+            self.emit({"type": "hv_event", "event": ev, **d})
+            if ev == "error":
+                self.speak("Belge analiz edilemedi. Orijinal fotoğraf saklandı.")
+
+    # ------------------------------------------------------------ durum
+    def services(self) -> dict[str, dict]:
+        q = self.pipe.queues
+        return {
+            "camera_streaming": {"ready": True, "sources": self.sources, "fps": self._rate(self.ingest_times), "relay": self.relay_state},
+            "document_detection": self.detector.health() if self.detector else {"ready": False, "error": self.detector_error or "yukleniyor"},
+            "medical_capture": {"ready": self.detector is not None, "session": bool(self.session), "received": self.frames.received, "dropped": self.frames.dropped},
+            "image_quality": {"ready": True},
+            "ecg_digitization": self.ecg.health(),
+            "ecg_analysis": {**self.ecg.health(), "queue": q["ecg"].qsize(), "last_total_ms": self.pipe.last_ms.get("ecg")},
+            "laboratory_ocr": {**self.ocr.health(), "queue": q["doc"].qsize(), "last_total_ms": self.pipe.last_ms.get("lab")},
+            "medical_explanation": {"ready": True},
+            "speech_recognition": self.stt.health(),
+            "text_to_speech": self.tts.health(),
+            "conversation": {"ready": self.llm.health()["warm"], **self.llm.health(), "first_ms": self.conv.last_first_ms, "blocked_sentences": self.conv.blocked},
+            "medical_archive": {"ready": True, "records": self.archive.stats()},
+            "model_management": {"ready": True, "models": {m["name"]: m["ready"] for m in modelstore.status()}},
+            "mobile_api": {"ready": True, "clients": sum(not m["panel"] for m in self.mobiles.values())},
+        }
+
+    def state(self) -> dict:
+        s = self.services()
+        return {"type": "hv_state", "version": __version__, "session": self.session, "sources": self.sources, "relay": self.relay_state,
+                "services": {k: bool(v.get("ready")) for k, v in s.items()}, "latency": {**self.lat, "ecg_ms": self.pipe.last_ms.get("ecg"), "lab_ms": self.pipe.last_ms.get("lab"),
+                "assistant_first_ms": self.conv.last_first_ms}, "speech_detail": self.cfg.speech_detail, "hardware": hardware.gpu_info()}
+
+    def push_state(self) -> None:
+        self.emit(self.state())

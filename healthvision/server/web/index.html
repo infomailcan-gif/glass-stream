@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>HealthVision AI</title>
+<style>
+:root{--bg:#0A0F14;--s1:#111920;--s2:#18232C;--line:#24323D;--text:#E8EEF2;--mute:#8FA2B0;--accent:#74C5FF;--green:#4CD08A;--yellow:#F2C14E;--red:#FF7A70;--gray:#7C8A95;--r:14px}
+*{box-sizing:border-box}html{color-scheme:dark}
+body{margin:0;background:var(--bg);color:var(--text);font:15px/1.5 "Segoe UI Variable Text","Segoe UI",system-ui,sans-serif}
+button,input,select{font:inherit;color:inherit}
+h1,h2,h3{margin:0;font-weight:600;letter-spacing:-.01em;text-wrap:balance}
+header{display:flex;align-items:center;gap:16px;padding:14px 20px;border-bottom:1px solid var(--line);flex-wrap:wrap}
+header h1{font-size:18px}header p{margin:0;color:var(--mute);font-size:13px}
+.svc{display:flex;gap:6px 14px;flex-wrap:wrap;margin-left:auto;font-size:12.5px;color:var(--mute)}
+.svc span::before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--gray);margin-right:6px}
+.svc .on::before{background:var(--green)}
+main{display:grid;grid-template-columns:minmax(300px,380px) minmax(0,1fr);gap:16px;padding:16px 20px;max-width:1500px;margin:auto}
+@media(max-width:900px){main{grid-template-columns:minmax(0,1fr)}}
+.card{background:var(--s1);border:1px solid var(--line);border-radius:var(--r);padding:16px}
+.col{display:grid;gap:16px;align-content:start;min-width:0}
+.card h2{font-size:15px;margin-bottom:10px}
+.btn{background:var(--s2);border:1px solid var(--line);border-radius:10px;padding:8px 13px;cursor:pointer}
+.btn:hover{border-color:var(--accent)}.btn:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.btn.p{background:var(--accent);color:#06121C;border-color:transparent;font-weight:600}.btn.d{color:var(--red)}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+#live{position:relative;background:#05080B;border-radius:10px;overflow:hidden;min-height:180px;display:grid;place-items:center;color:var(--mute)}
+#live img{display:block;width:100%}#live [hidden]{display:none}#box{position:absolute;border:2px solid var(--accent);border-radius:6px;display:none}
+#box b{position:absolute;left:-2px;top:-24px;background:var(--accent);color:#06121C;font-size:12px;padding:1px 7px;border-radius:5px 5px 0 0;white-space:nowrap}
+dl{display:grid;grid-template-columns:auto 1fr;gap:4px 14px;margin:10px 0 0;font-size:13.5px}dt{color:var(--mute)}dd{margin:0;text-align:right;font-variant-numeric:tabular-nums}
+.list{display:grid;gap:8px}.item{display:grid;grid-template-columns:64px 1fr;gap:12px;text-align:left;padding:8px;border-radius:10px;border:1px solid transparent;background:none;cursor:pointer;width:100%}
+.item:hover,.item.sel{background:var(--s2);border-color:var(--line)}.item img{width:64px;height:48px;object-fit:cover;border-radius:6px;background:var(--s2)}
+.item small{color:var(--mute);display:block}
+.photo{max-height:420px;width:100%;object-fit:contain;background:#05080B;border-radius:10px;cursor:zoom-in}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(112px,1fr));gap:1px;background:var(--line);border:1px solid var(--line);border-radius:10px;overflow:hidden;margin:14px 0}
+.grid div{background:var(--s1);padding:10px 12px}.grid small{color:var(--mute)}.grid b{display:block;font-size:20px;font-weight:600;font-variant-numeric:tabular-nums}
+.scroll{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:14px}th{font-weight:500;color:var(--mute);text-align:left}th,td{padding:7px 8px;border-bottom:1px solid var(--line);white-space:nowrap}
+td.n{font-variant-numeric:tabular-nums;font-weight:600}tr[data-k]{cursor:pointer}tr[data-k]:hover{background:var(--s2)}
+.chip{font-size:12.5px;padding:2px 9px;border-radius:99px;border:1px solid currentColor}.green{color:var(--green)}.yellow{color:var(--yellow)}.red{color:var(--red)}.gray{color:var(--gray)}
+.sec h3{font-size:13.5px;color:var(--accent);margin:14px 0 4px}.sec p,.sec ul{margin:0;max-width:75ch}.sec ul{padding-left:18px}
+.note{color:var(--mute);font-size:13px;border-top:1px solid var(--line);margin-top:14px;padding-top:10px}
+.det{white-space:normal;color:var(--mute);background:var(--s2)}
+#log{font-size:13px;color:var(--mute);max-height:170px;overflow:auto;display:grid;gap:4px}#qr svg{width:220px;height:220px;border-radius:10px;background:#fff}
+#chat{display:grid;gap:8px;margin-bottom:10px;max-height:260px;overflow:auto}#chat p{margin:0;max-width:70ch}#chat .q{color:var(--accent)}
+input[type=text]{background:var(--s2);border:1px solid var(--line);border-radius:10px;padding:8px 12px;flex:1;min-width:0}
+</style>
+</head>
+<body>
+<header><div><h1>HealthVision AI</h1><p>Araştırma amaçlı ön değerlendirme; tanı değildir.</p></div><div class="svc" id="svc"></div></header>
+<main>
+<div class="col">
+  <section class="card"><h2>Tarama</h2><div id="live"><span>Tarama kapalı</span><img id="im" alt="Canlı görüntü" hidden><div id="box"><b></b></div></div>
+    <dl id="stats"></dl><div class="row" style="margin-top:12px"><button class="btn p" id="relay">GlassBridge yayınını tara</button><button class="btn" id="stop">Durdur</button></div></section>
+  <section class="card"><h2>Dosyadan analiz</h2><div class="row"><select class="btn" id="kind"><option value="auto">Otomatik algıla</option><option value="ecg">EKG</option><option value="lab">Tahlil</option></select>
+    <label class="btn">Görüntü seç<input type="file" id="file" accept="image/jpeg,image/png" hidden></label></div></section>
+  <section class="card"><h2>iPhone eşleştir</h2><div id="qr"><button class="btn" id="pair">QR kodu göster</button></div></section>
+  <section class="card"><h2>Olaylar</h2><div id="log" aria-live="polite"></div></section>
+</div>
+<div class="col">
+  <section class="card" id="detail"><h2>Kayıt seçin</h2><p style="color:var(--mute);margin:0">Taranan EKG ve tahliller burada açılır.</p></section>
+  <section class="card"><h2>Asistan</h2><div id="chat"></div><form class="row" id="ask"><input type="text" id="q" placeholder="Son tahlilimi açıkla" aria-label="Soru"><button class="btn p">Sor</button></form></section>
+  <section class="card"><h2>Kayıtlar</h2><div class="list" id="list"></div></section>
+</div>
+</main>
+<script>
+const $=s=>document.querySelector(s),esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const api=async(p,o={})=>{const r=await fetch("/api"+p,o);if(!r.ok)throw Error((await r.json().catch(()=>({}))).detail||r.status);return r.headers.get("content-type")?.includes("json")?r.json():r};
+const when=t=>new Date(t*1000).toLocaleString("tr-TR",{day:"2-digit",month:"short",hour:"2-digit",minute:"2-digit"});
+const NAMES={document_detection:"Algılama",ecg_analysis:"EKG",laboratory_ocr:"OCR",conversation:"LLM",speech_recognition:"Konuşma tanıma",medical_archive:"Arşiv"};
+const FL={in_range:"Aralıkta",high:"Yüksek",low:"Düşük",needs_review:"Doğrulanmalı",unreadable:"Okunamadı",no_reference:"Referans yok"};
+const ST={searching:"Belge aranıyor",stabilizing:"Sabitleniyor",low_quality:"Kalite yetersiz",capturing:"Fotoğraf çekiliyor",analyzing:"Analiz ediliyor",done:"Bu belge kayıtlı"},CL={ecg:"EKG",lab:"Tahlil",document:"Belge"};
+let cur=null,ws,conv=null;
+const log=t=>{const d=document.createElement("div");d.textContent=new Date().toLocaleTimeString("tr-TR")+"  "+t;$("#log").prepend(d);while($("#log").children.length>60)$("#log").lastChild.remove()};
+function state(s){$("#svc").innerHTML=Object.entries(NAMES).map(([k,n])=>`<span class="${s.services[k]?"on":""}">${n}</span>`).join("");if(!s.session){$("#im").hidden=true;$("#live span").hidden=false;$("#box").style.display="none"}}
+function live(m){const im=$("#im");im.hidden=false;$("#live span").hidden=true;im.src="/api/live.jpg?"+(m.seq??Date.now());const b=$("#box");
+ if(m.box){const[x1,y1,x2,y2]=m.box;Object.assign(b.style,{display:"block",left:x1*100+"%",top:y1*100+"%",width:(x2-x1)*100+"%",height:(y2-y1)*100+"%"});b.firstChild.textContent=CL[m.cls]+" %"+Math.round(m.conf*100)}else b.style.display="none";
+ $("#stats").innerHTML=[["Durum",ST[m.state]||m.state],["Kalite",m.quality?Math.round(m.quality.score*100)+" / 100":"-"],["Gelen / işlenen",`${m.fps.in} / ${m.fps.ai} kare/sn`],["Algılama",m.latency.detect+" ms"],["Kare gecikmesi",m.latency.frame_age+" ms"]].map(([a,b])=>`<dt>${a}</dt><dd>${b}</dd>`).join("")}
+function connect(){ws=new WebSocket(`ws://${location.host}/ws/mobile`);ws.onmessage=e=>{const m=JSON.parse(e.data);
+ if(m.type=="hv_state")state(m);else if(m.type=="hv_live")live(m);else if(m.type=="hv_speak")log("🔊 "+m.text);
+ else if(m.type=="hv_record"){list();if(!m.update||cur==m.record.id)show(m.record.id)}else if(m.type=="hv_deleted"){list()}
+ else if(m.type=="hv_event")log({detected:"Belge algılandı",captured:"Görüntü alındı",analyzing:"Analiz başladı",duplicate:"Aynı belge, yeni kayıt açılmadı",low_quality:"Görüntü kalitesi yetersiz",error:m.text}[m.event]||m.event);
+ else if(m.type=="hv_answer")answer(m)};ws.onclose=()=>{state({services:{}});setTimeout(connect,1500)}}
+async function list(){const r=await api("/records?limit=40");$("#list").innerHTML=r.length?r.map(x=>`<button class="item ${x.id==cur?"sel":""}" data-id="${x.id}"><img loading="lazy" alt="" src="/api/records/${x.id}/files/original.jpg"><span>${esc({ecg:"EKG",lab:"Tahlil",document:"Belge"}[x.kind])}${x.subtype?" · "+esc(x.subtype):""}<small>${when(x.created)} · ${esc(x.explanation?.summary||x.error||"")}</small></span></button>`).join(""):'<p style="color:var(--mute);margin:0">Henüz kayıt yok. Bir görüntü yükleyin ya da taramayı başlatın.</p>'}
+const mv=(v,u)=>v==null?"—":`${String(v).replace(".",",")} <small>${u}</small>`;
+async function show(id){cur=id;const r=await api("/records/"+id),f=n=>`/api/records/${id}/files/${n}`;let h=`<div class="row" style="justify-content:space-between"><h2 style="margin:0">${esc(r.subtype||"Belge")}</h2><small style="color:var(--mute)">${when(r.created)}</small></div>
+ <a href="${f("original.jpg")}" target="_blank"><img class="photo" style="margin-top:10px" src="${f("original.jpg")}" alt="Taranan belgenin orijinal fotoğrafı"></a><p class="note" style="border:0;padding:0;margin:6px 0 0">${r.source=="video_frame"?"Video karesinden alındı (yüksek çözünürlüklü fotoğraf yok).":r.source=="upload"?"Dosyadan yüklendi.":"Gözlük fotoğrafı."} Görüntü kalitesi ${esc(r.quality_label||"")}. ${esc(r.model||"")}</p>`;
+ if(r.ecg?.measures){const m=r.ecg.measures,d=r.ecg.device.values;h+=`<div class="grid">${[["Kalp hızı",m.hr&&Math.round(m.hr),"/dk",d.hr],["PR",m.pr_ms,"ms",d.pr],["QRS",m.qrs_ms,"ms",d.qrs],["QT",m.qt_ms,"ms",d.qt],["QTc Frid.",m.qtc_fridericia,"ms"],["QTc Bazett",m.qtc_bazett,"ms",d.qtc],["Aks",m.axis_deg,"°"]].map(([n,v,u,c])=>`<div><small>${n}</small><b>${mv(v,u)}</b>${c?`<small>cihaz: ${c}</small>`:""}</div>`).join("")}</div>`;
+  if(r.ecg.device.statements.length)h+=`<div class="sec"><h3>EKG cihazının kendi yorumu</h3><p>${r.ecg.device.statements.map(esc).join(" · ")}</p></div>`}
+ if(r.ecg?.status=="needs_calibration")h+=`<div class="row" style="margin:14px 0"><span class="yellow">Kâğıt hızını seçin:</span><button class="btn" data-cal="25">25 mm/sn · 10 mm/mV</button><button class="btn" data-cal="50">50 mm/sn · 10 mm/mV</button></div>`;
+ if(r.lab)h+=`<div class="scroll" style="margin-top:14px"><table><thead><tr><th>Parametre<th>Sonuç<th>Birim<th>Referans<th>Durum</tr></thead><tbody>${r.lab.results.map(x=>`<tr data-k="${x.key}"><td>${esc(x.name)}<td class="n">${esc(x.value_text||"?")}<td>${esc(x.unit||"")}<td>${esc(x.ref)}<td><span class="chip ${x.color}">${FL[x.flag]}</span></tr>`).join("")}</tbody></table></div>`;
+ const e=r.explanation;if(e)h+=`<div class="sec"><h3>Yapay zekâ ön değerlendirmesi</h3><p>${esc(e.summary)}</p>${e.sections.map(s=>`<h3>${esc(s.title)}</h3>${s.text?`<p>${esc(s.text)}</p>`:`<ul>${s.items.map(i=>`<li>${esc(i)}`).join("")}</ul>`}`).join("")}</div><p class="note">${esc(e.disclaimer)}</p>`;
+ h+=`<div class="row" style="margin-top:12px"><button class="btn" id="cmp">Öncekiyle karşılaştır</button>${["pdf","json","csv","zip"].map(x=>`<a class="btn" style="text-decoration:none" href="/api/records/${id}/export.${x}">${x.toUpperCase()}</a>`).join("")}<button class="btn" id="arc">${r.archived?"Arşivden çıkar":"Arşivle"}</button><button class="btn d" id="del">Sil</button></div><div id="cmpo"></div>`;
+ const d=$("#detail");d.innerHTML=h;d.onclick=async ev=>{const t=ev.target.closest("[data-k]"),c=ev.target.dataset?.cal;
+  if(c){await api(`/records/${id}/calibration`,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({speed:+c,gain:10})})}
+  else if(t){if(t.nextSibling?.className=="x"){t.nextSibling.remove();return}const x=r.lab.results.find(x=>x.key==t.dataset.k),n=document.createElement("tr");n.className="x";n.innerHTML=`<td colspan="5" class="det">${[x.detail.about,x.detail.status,x.detail.causes].filter(Boolean).map(esc).join("<br>")}<br><small>Belgede: ${esc(x.raw)} · OCR güveni %${Math.round(x.confidence*100)} · ikinci okuma: ${esc(x.second_read||"-")}</small></td>`;t.after(n)}
+  else if(ev.target.id=="del"){if(confirm("Bu kayıt ve fotoğrafı kalıcı olarak silinsin mi?")){await api("/records/"+id,{method:"DELETE"});cur=null;d.innerHTML="<h2>Kayıt silindi</h2>";list()}}
+  else if(ev.target.id=="arc"){await api("/records/"+id,{method:"PATCH",headers:{"content-type":"application/json"},body:JSON.stringify({archived:!r.archived})});show(id)}
+  else if(ev.target.id=="cmp"){const c=await api(`/records/${id}/compare`);$("#cmpo").innerHTML=`<div class="sec"><h3>${c.previous?"Önceki kayıt: "+esc(c.previous_date):"Karşılaştırma"}</h3>${c.message?`<p>${esc(c.message)}</p>`:""}</div>`+(c.rows.length?`<div class="scroll"><table><tr><th>Parametre<th>Önceki<th>Şimdi<th>Fark</tr>${c.rows.map(x=>`<tr><td>${esc(x.name)}<td class="n">${x.previous}<td class="n">${x.current} ${esc(x.unit||"")}<td class="n">${x.delta>0?"+":""}${x.delta}${x.verified?"":" (doğrulanmalı)"}</tr>`).join("")}</table></div>`:"")}};list()}
+function answer(m){const c=$("#chat");if(m.event=="question"){conv=m.conversation;c.insertAdjacentHTML("beforeend",`<p class="q">${esc(m.text)}</p><p></p>`)}else if(m.event=="sentence")c.lastElementChild.append(m.text+" ");else if(m.event=="blocked"||m.event=="error")c.insertAdjacentHTML("beforeend",`<p style="color:var(--yellow)">${esc(m.text)}</p>`);c.scrollTop=1e6}
+$("#list").onclick=e=>{const b=e.target.closest("[data-id]");if(b)show(b.dataset.id)};
+$("#ask").onsubmit=e=>{e.preventDefault();const t=$("#q").value.trim();if(t){ws.send(JSON.stringify({type:"ask",text:t,conversation:conv,record:cur}));$("#q").value=""}};
+$("#relay").onclick=()=>api("/session/start?source=relay",{method:"POST"}).then(()=>log("GlassBridge yayını dinleniyor"));$("#stop").onclick=()=>api("/session/stop",{method:"POST"});
+$("#file").onchange=async e=>{const f=e.target.files[0];if(!f)return;try{await api("/upload?kind="+$("#kind").value,{method:"POST",body:f})}catch(x){log(x.message)}e.target.value=""};
+async function pair(h){const p=await api("/pairing"+(h?"?host="+h:""));$("#qr").innerHTML=p.svg+`<p style="margin:8px 0;color:var(--mute);font-size:13px">iPhone kamerasıyla okutun. Kod 10 dakika geçerli.</p><div class="row">${p.hosts.map(x=>`<button class="btn" data-h="${x}" ${x==p.host?'style="border-color:var(--accent)"':""}>${x}</button>`).join("")}</div>`}
+$("#qr").onclick=e=>{if(e.target.id=="pair")pair();else if(e.target.dataset.h)pair(e.target.dataset.h)};
+api("/status").then(state);list();connect();
+</script>
+</body>
+</html>

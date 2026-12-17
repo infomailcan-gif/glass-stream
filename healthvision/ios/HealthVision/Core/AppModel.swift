@@ -1,0 +1,365 @@
+import MWDATCore
+import Observation
+import SwiftUI
+import UIKit
+
+struct ChatMessage: Identifiable, Equatable {
+  enum Role { case user, assistant, note }
+  let id = UUID()
+  let role: Role
+  var text: String
+}
+
+/// Uygulamanin tek durum kaynagi: gozluk, sunucu, kayitlar, sesli bildirim, asistan.
+@Observable
+@MainActor
+final class AppModel {
+  let glass: GlassCamera
+  let speaker = Speaker()
+  let voice = VoiceInput()
+  let audio = AudioRouter.shared
+
+  var server: ServerConfig?
+  var online = false
+  var frameOnline = false
+  var services: [String: Bool] = [:]
+  var serverLatency: [String: Double] = [:]
+  var live = LiveState()
+  var sentFPS = 0
+  var networkMs: Double = 0
+  var scanning = false
+  var scanStarted: Date?
+  var lastPhoto: UIImage?
+  var phase: String?  // yakalama asamasi metni
+  var records: [Record] = []
+  var alert: String?
+  var opened: Record?  // sonuc gelince acilan kart
+  var speechDetail = "detailed"
+
+  // Asistan
+  var assistantOpen = false
+  var messages: [ChatMessage] = []
+  var conversation: String?
+  var answering = false
+  var continuous = false
+  var allowHistory = UserDefaults.standard.object(forKey: "allowHistory") as? Bool ?? true {
+    didSet { UserDefaults.standard.set(allowHistory, forKey: "allowHistory") }
+  }
+  var focus: Record?  // hangi kayit hakkinda konusuluyor
+
+  @ObservationIgnored private(set) var api: API?
+  @ObservationIgnored private var events: PinnedSocket?
+  @ObservationIgnored private var frames: FrameLink?
+  @ObservationIgnored private var sayAnswer = true
+
+  init(wearables: any WearablesInterface) {
+    glass = GlassCamera(wearables: wearables)
+    glass.onError = { [weak self] m in self?.alert = m }
+    glass.beforeStream = { await AudioRouter.shared.prepareBeforeCamera() }
+    voice.onFinal = { [weak self] t in self?.ask(t) }
+    voice.onError = { [weak self] m in self?.alert = m }
+    voice.onStopWord = { [weak self] in self?.interrupt() }
+    speaker.onSpeaking = { [weak self] on in self?.speakingChanged(on) }
+    use(Keychain.load())
+    Task { [weak self] in
+      while !Task.isCancelled {
+        try? await Task.sleep(nanoseconds: 1_000_000_000)
+        guard let self else { return }
+        self.sentFPS = self.frames?.takeSent() ?? 0
+        self.networkMs = self.frames?.rttMs ?? 0
+      }
+    }
+  }
+
+  // MARK: - Sunucu
+
+  func use(_ c: ServerConfig?) {
+    stopScan()
+    events?.close()
+    frames?.close()
+    events = nil
+    frames = nil
+    server = c
+    voice.config = c
+    records = []
+    online = false
+    guard let c else { api = nil; return }
+    api = API(c)
+    let e = PinnedSocket(c, path: "ws/mobile")
+    e.onConnection = { [weak self] on in
+      Task { @MainActor in
+        guard let self else { return }
+        self.online = on
+        if on {
+          self.events?.send(["type": "hello", "caps": ["photo", "speech"]])
+          if self.scanning { self.events?.send(["type": "session", "on": true, "source": "phone"]) }
+          await self.refresh()
+        }
+      }
+    }
+    e.onText = { [weak self] t in Task { @MainActor in self?.handle(t) } }
+    e.connect()
+    events = e
+  }
+
+  func pair(_ url: URL) {
+    Task {
+      do {
+        let c = try await API.pair(url, deviceName: UIDevice.current.name)
+        Keychain.save(c)
+        use(c)
+        speaker.show("Bilgisayarla eşleştirildi.")
+      } catch { alert = error.localizedDescription }
+    }
+  }
+
+  func forgetServer() {
+    Keychain.save(nil)
+    use(nil)
+  }
+
+  func refresh() async {
+    guard let api else { return }
+    do { records = try await api.get("/records", query: ["limit": "100"]) } catch { alert = error.localizedDescription }
+  }
+
+  // MARK: - Tarama oturumu (kullanici baslatir / durdurur)
+
+  func startScan() {
+    guard let server else { alert = "Önce bilgisayarla eşleştirin (Ayarlar)."; return }
+    guard glass.registered else { alert = "Önce gözlüğü Meta AI ile eşleştirin (Ayarlar)."; return }
+    guard !scanning else { return }
+    scanning = true
+    scanStarted = Date()
+    live = LiveState()
+    lastPhoto = nil
+    phase = nil
+    let f = FrameLink(server)
+    f.onConnection = { [weak self] on in Task { @MainActor in self?.frameOnline = on } }
+    f.connect()
+    frames = f
+    glass.onFrame = { [weak f] d in f?.push(d) }
+    events?.send(["type": "session", "on": true, "source": "phone"])
+    glass.start()
+  }
+
+  func stopScan() {
+    guard scanning else { return }
+    scanning = false
+    scanStarted = nil
+    glass.stop()
+    glass.onFrame = nil
+    frames?.close()
+    frames = nil
+    frameOnline = false
+    events?.send(["type": "session", "on": false])
+    phase = nil
+  }
+
+  // MARK: - Sunucu olaylari
+
+  private func handle(_ raw: String) {
+    guard let d = raw.data(using: .utf8), let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any], let type = o["type"] as? String else { return }
+    switch type {
+    case "hv_live": handleLive(o)
+    case "hv_state":
+      services = o["services"] as? [String: Bool] ?? [:]
+      speechDetail = o["speech_detail"] as? String ?? speechDetail
+      serverLatency = (o["latency"] as? [String: Any] ?? [:]).compactMapValues { ($0 as? NSNumber)?.doubleValue }
+    case "hv_speak":
+      if let t = o["text"] as? String { speaker.notify(t, attention: o["level"] as? String == "attention") }
+    case "hv_capture_request":
+      if let id = o["id"] as? String { Task { await self.capture(id) } }
+    case "hv_event": handleEvent(o)
+    case "hv_record":
+      guard let r = o["record"], let rd = try? JSONSerialization.data(withJSONObject: r) else { return }
+      do {
+        let rec = try JSONDecoder().decode(Record.self, from: rd)
+        upsert(rec)
+        if o["update"] as? Bool != true {
+          phase = nil
+          opened = rec
+          focus = rec
+        }
+      } catch { NSLog("[kayit] cozulemedi: \(error)") }
+    case "hv_deleted": records.removeAll { $0.id == o["id"] as? String }
+    case "hv_answer": handleAnswer(o)
+    default: break
+    }
+  }
+
+  private func handleLive(_ o: [String: Any]) {
+    var s = LiveState()
+    s.state = o["state"] as? String ?? "searching"
+    s.cls = o["cls"] as? String
+    s.conf = o["conf"] as? Double ?? 0
+    s.box = (o["box"] as? [NSNumber])?.map(\.doubleValue)
+    s.quality = (o["quality"] as? [String: Any])?["score"] as? Double
+    let lat = o["latency"] as? [String: Any], fps = o["fps"] as? [String: Any]
+    s.detectMs = lat?["detect"] as? Double ?? 0
+    s.frameAgeMs = lat?["frame_age"] as? Double ?? 0
+    s.fpsIn = fps?["in"] as? Double ?? 0
+    s.fpsAI = fps?["ai"] as? Double ?? 0
+    if s != live { live = s }
+  }
+
+  private func handleEvent(_ o: [String: Any]) {
+    switch o["event"] as? String {
+    case "detected": phase = "Belge algılandı"
+    case "captured": phase = "Görüntü alındı"
+    case "analyzing": phase = o["cls"] as? String == "ecg" ? "EKG analiz ediliyor" : "Değerler okunuyor"
+    case "duplicate":
+      phase = nil
+      speaker.show("Bu belge daha önce tarandı; yeni kayıt açılmadı.")
+    case "error":
+      phase = nil
+      alert = o["text"] as? String
+    default: break
+    }
+  }
+
+  private func upsert(_ r: Record) {
+    if let i = records.firstIndex(where: { $0.id == r.id }) { records[i] = r } else { records.insert(r, at: 0) }
+    if opened?.id == r.id { opened = r }
+    if focus?.id == r.id { focus = r }
+  }
+
+  /// Sunucu belgeyi sabit gordugunde resmi DAT fotografi cek. Olmazsa sunucu en iyi video karesini kullanir.
+  private func capture(_ id: String) async {
+    guard let api else { return }
+    phase = "Fotoğraf çekiliyor"
+    if let d = await glass.photo() {
+      lastPhoto = UIImage(data: d)
+      if (try? await api.data(api.request("/capture/\(id)/photo", "POST", body: d, type: "image/jpeg"))) != nil { return }
+    }
+    events?.send(["type": "photo_failed", "id": id])
+  }
+
+  // MARK: - Kayit islemleri
+
+  func run(_ work: @escaping @MainActor (API) async throws -> Void) {
+    guard let api else { alert = "Sunucu bağlantısı yok."; return }
+    Task { do { try await work(api) } catch { self.alert = error.localizedDescription } }
+  }
+
+  func setArchived(_ r: Record, _ on: Bool) {
+    run { api in
+      let n: Record = try await api.send("/records/\(r.id)", "PATCH", json: ["archived": on])
+      self.upsert(n)
+    }
+  }
+
+  func delete(_ r: Record) {
+    run { api in
+      _ = try await api.data(api.request("/records/\(r.id)", "DELETE"))
+      self.records.removeAll { $0.id == r.id }
+      if self.opened?.id == r.id { self.opened = nil }
+      if self.focus?.id == r.id { self.focus = nil }
+    }
+  }
+
+  func calibrate(_ r: Record, speed: Double, gain: Double) {
+    run { api in self.upsert(try await api.send("/records/\(r.id)/calibration", "POST", json: ["speed": speed, "gain": gain])) }
+  }
+
+  func fixLab(_ r: Record, _ key: String, _ value: String) {
+    run { api in self.upsert(try await api.send("/records/\(r.id)/labs/\(key)", "POST", json: ["value": value])) }
+  }
+
+  func setSpeechDetail(_ v: String) {
+    speechDetail = v
+    run { api in _ = try await api.data(api.request("/settings", "PATCH", body: try JSONSerialization.data(withJSONObject: ["speech_detail": v]))) }
+  }
+
+  /// "Sesli acikla": kartin aciklamasini ozel ses cikisindan oku
+  func readAloud(_ r: Record) {
+    guard let e = r.explanation else { return }
+    guard speaker.canSpeak else {
+      alert = speaker.enabled ? "Gözlük veya kulaklık bağlı değil. Sağlık bilgisi telefon hoparlöründen okunmaz; Ayarlar'dan izin verebilirsiniz." : "Sesli bildirim kapalı."
+      return
+    }
+    speaker.stop()
+    speaker.say(e.summary)
+    for s in e.sections {
+      if let t = s.text { speaker.say(t) }
+      for i in (s.items ?? []).prefix(8) { speaker.say(i) }
+    }
+    speaker.say(e.disclaimer)
+  }
+
+  // MARK: - Asistan
+
+  func openAssistant(about r: Record? = nil) {
+    if let r { focus = r }
+    assistantOpen = true
+  }
+
+  func newConversation() {
+    interrupt()
+    messages = []
+    conversation = nil
+    focus = nil
+    events?.send(["type": "conversation_new"])
+  }
+
+  func ask(_ text: String) {
+    guard online else { alert = "Sunucu bağlantısı yok."; return }
+    interrupt()
+    answering = true
+    messages.append(ChatMessage(role: .user, text: text))
+    messages.append(ChatMessage(role: .assistant, text: ""))
+    var o: [String: Any] = ["type": "ask", "text": text, "history": allowHistory]
+    if let conversation { o["conversation"] = conversation }
+    if let f = focus { o["record"] = f.id }
+    events?.send(o)
+  }
+
+  private func handleAnswer(_ o: [String: Any]) {
+    if let c = o["conversation"] as? String { conversation = c }
+    let t = o["text"] as? String ?? ""
+    switch o["event"] as? String {
+    case "sentence":
+      guard answering else { return }  // kesilen cevabin yoldaki cumleleri
+      if let i = messages.lastIndex(where: { $0.role == .assistant }) { messages[i].text += (messages[i].text.isEmpty ? "" : " ") + t }
+      speaker.say(t)
+    case "blocked", "error": messages.append(ChatMessage(role: .note, text: t))
+    case "done":
+      answering = false
+      if continuous, !speaker.speaking { resumeListening() }
+    default: break
+    }
+  }
+
+  /// Konusmayi kes: ses aninda durur, modelin uretimi iptal edilir
+  func interrupt() {
+    speaker.stop()
+    if answering, let conversation { events?.send(["type": "ask_cancel", "conversation": conversation]) }
+    answering = false
+  }
+
+  func toggleContinuous() {
+    continuous.toggle()
+    if continuous { resumeListening() } else { voice.stop() }
+  }
+
+  func closeAssistant() {
+    continuous = false
+    voice.stop()
+    interrupt()
+    assistantOpen = false
+  }
+
+  private func resumeListening() {
+    guard continuous, assistantOpen, !voice.muted else { return }
+    Task { await voice.listen() }
+  }
+
+  /// Asistan konusurken mikrofon soru dinlemez (gozluk hoparloru mikrofona yakin). Surekli modda
+  /// yalnizca "dur / sus / yeter" kesme kelimeleri, cihaz ustunde dinlenir.
+  private func speakingChanged(_ on: Bool) {
+    guard assistantOpen else { return }
+    if on {
+      if continuous, !voice.muted { Task { await voice.listen(.stopWords) } } else { voice.stop() }
+    } else if continuous, !answering { resumeListening() }
+  }
+}

@@ -1,0 +1,72 @@
+import SwiftUI
+
+struct SettingsView: View {
+  @Environment(AppModel.self) private var app
+  @State private var link = ""
+  @State private var confirmForget = false
+
+  var body: some View {
+    @Bindable var speaker = app.speaker
+    @Bindable var voice = app.voice
+    @Bindable var app = app
+    Form {
+      Section {
+        LabeledContent("Durum", value: app.server == nil ? "Eşleştirilmedi" : app.online ? "Bağlı" : "Bağlanıyor")
+        if let s = app.server {
+          LabeledContent("Adres", value: "\(s.host):\(String(s.port))")
+          Button("Eşleştirmeyi kaldır", role: .destructive) { confirmForget = true }
+        }
+        TextField("healthvision://pair?…", text: $link).textInputAutocapitalization(.never).autocorrectionDisabled()
+        Button("Bağlantıyla eşleştir") {
+          if let u = URL(string: link.trimmingCharacters(in: .whitespacesAndNewlines)) { app.pair(u) }
+          link = ""
+        }
+        .disabled(link.isEmpty)
+      } header: { Text("Bilgisayar") } footer: { Text("Bilgisayardaki panelde QR kodu açıp iPhone'un Kamera uygulamasıyla okutun.") }
+
+      Section {
+        LabeledContent("Kayıt", value: app.glass.registered ? "Eşleşti" : "Eşleşmedi")
+        if app.glass.registered { Button("Meta AI eşleşmesini kaldır", role: .destructive) { app.glass.unregister() } } else { Button("Meta AI ile eşleştir") { app.glass.register() } }
+        Button("Gözlük yazılımını güncelle") { app.glass.openGlassesUpdate() }
+      } header: { Text("Gözlük") } footer: {
+        Text("Meta, Geliştirici Modu'nda aynı anda tek uygulamanın kayıtlı kalmasına izin verir. HealthVision'ı eşleştirmek GlassBridge veya NetSight'ın kaydını kaldırır; geri dönmek için o uygulamadan yeniden eşleştirin.")
+      }
+
+      Section {
+        Toggle("Sesli bildirim", isOn: $speaker.enabled)
+        Picker("Ayrıntı", selection: Binding(get: { app.speechDetail }, set: { app.setSpeechDetail($0) })) {
+          Text("Kısa").tag("short")
+          Text("Detaylı").tag("detailed")
+        }
+        VStack(alignment: .leading) {
+          Text("Ses seviyesi")
+          Slider(value: $speaker.volume, in: 0.1...1)
+        }
+        LabeledContent("Ses çıkışı", value: app.audio.outputName)
+        Button("Sesi dene") {
+          if speaker.canSpeak { speaker.say("HealthVision sesli bildirim denemesi.") } else { app.alert = "Gözlük veya kulaklık bağlı değil ya da sesli bildirim kapalı." }
+        }
+        Toggle("Telefon hoparlörüne izin ver", isOn: $speaker.allowPhoneSpeaker)
+      } header: { Text("Ses") } footer: {
+        Text("İzin kapalıyken sağlık bilgisi yalnızca gözlükten veya kulaklıktan okunur. Daha doğal ses için iOS Ayarlar > Erişilebilirlik > Seslendirilen İçerik bölümünden gelişmiş Türkçe sesi indirin.")
+      }
+
+      Section {
+        LabeledContent("Konuşma tanıma", value: app.voice.onDevice ? "Telefonda" : "Kendi bilgisayarınızda")
+        Toggle("Geçmiş kayıtları kullanabilsin", isOn: $app.allowHistory)
+        Toggle("Yankı engelleme (deneysel)", isOn: $voice.echoCancel)
+      } header: { Text("AI Asistan") } footer: { Text("Yankı engelleme bazı gözlüklerde sesi tamamen kesebiliyor; ses kaybolursa kapatın.") }
+
+      Section {
+        Text("HealthVision araştırma amaçlı bir yazılımdır. Tıbbi cihaz değildir, tanı koymaz ve hekim değerlendirmesinin yerini tutmaz. Acil belirtilerde 112'yi arayın.").font(.footnote)
+        LabeledContent("Sürüm", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "-")
+      }
+    }
+    .scrollContentBackground(.hidden).background(HV.bg.ignoresSafeArea())
+    .navigationTitle("Ayarlar")
+    .confirmationDialog("Bilgisayar eşleştirmesi kaldırılsın mı?", isPresented: $confirmForget, titleVisibility: .visible) {
+      Button("Kaldır", role: .destructive) { app.forgetServer() }
+      Button("Vazgeç", role: .cancel) {}
+    }
+  }
+}

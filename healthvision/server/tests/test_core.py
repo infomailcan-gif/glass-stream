@@ -1,0 +1,380 @@
+"""Model gerektirmeyen testler: sayi/birim ayristirma, guvenlik kurallari, yakalama mantigi, arsiv, sohbet denetimi."""
+
+from __future__ import annotations
+
+import asyncio
+import sys
+from pathlib import Path
+
+import cv2
+import numpy as np
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from healthvision import explain  # noqa: E402
+from healthvision.archive import Archive  # noqa: E402
+from healthvision.capture import CaptureEngine, Detection  # noqa: E402
+from healthvision.config import Settings  # noqa: E402
+from healthvision.conversation import Conversation, find_params, grounded, numbers  # noqa: E402
+from healthvision.ecg.pipeline import read_calibration, read_device  # noqa: E402
+from healthvision.imaging import Fingerprint, assess  # noqa: E402
+from healthvision.labs.catalog import norm_unit  # noqa: E402
+from healthvision.labs.parser import Word, number_candidates, parse_report  # noqa: E402
+from healthvision.security import Devices, Vault  # noqa: E402
+
+
+# ---------------------------------------------------------------- tahlil
+@pytest.mark.parametrize("t,want", [("4,5", [4.5]), ("4.5", [4.5]), ("1.234,5", [1234.5]), ("1,234.5", [1234.5]), ("250", [250]), ("0.012", [0.012]),
+                                    ("1.234", [1.234, 1234]), ("1.234.567", [1234567]), ("12.34.5", []), ("", [])])
+def test_number_candidates(t, want):
+    assert number_candidates(t) == want
+
+
+@pytest.mark.parametrize("u,want", [("10³/µL", "10^3/ul"), ("x10^3/uL", "10^3/ul"), ("K/uL", "10^3/ul"), ("10^9/L", "10^3/ul"), ("10^12/L", "10^6/ul"), ("bin/mm3", "10^3/ul"),
+                                    ("µIU/mL", "uiu/ml"), ("mIU/L", "uiu/ml"), ("IU/L", "u/l"), ("mL/dk/1.73m²", "ml/dk/1.73m2"), ("mg/dL", "mg/dl"), ("%", "%")])
+def test_units(u, want):
+    assert norm_unit(u) == want
+
+
+def sheet(*rows, score=0.99):
+    """(ad, deger, birim, referans) satirlarini konumlu hucrelere cevir."""
+    out = [Word(t, 0.99, (x, 10, x + 120, 34)) for t, x in (("Tahlil", 20), ("Sonuç", 320), ("Birim", 480), ("Referans Değeri", 660))]
+    for i, r in enumerate(rows):
+        y = 60 + 40 * i
+        out += [Word(t, score, (x, y, x + 11 * len(t), y + 24)) for t, x in zip(r, (20, 320, 480, 660)) if t]
+    return out
+
+
+def one(*row, second=None, **kw):
+    r = parse_report(sheet(row, **kw), (lambda b: second) if second is not None else None).results
+    assert len(r) == 1
+    return r[0]
+
+
+def test_flags_and_colors():
+    assert (one("Glukoz", "95", "mg/dL", "74 - 106", second="95").color, one("Glukoz", "126", "mg/dL", "74 - 106", second="126").flag) == ("green", "high")
+    assert one("Potasyum", "3,1", "mmol/L", "3,5 - 5,1", second="3,1").flag == "low"
+    assert one("LDL Kolesterol", "145", "mg/dL", "< 130", second="145").flag == "high"
+    assert one("HDL Kolesterol", "38", "mg/dL", "> 40", second="38").flag == "low"
+
+
+def test_engines_disagree_is_never_silent():
+    r = one("Kreatinin", "0,9", "mg/dL", "0,7 - 1,2", second="0,8")
+    assert r.flag == "needs_review" and r.color == "yellow" and "ocr_mismatch" in r.issues
+
+
+def test_lost_decimal_is_flagged_not_fixed():
+    r = one("Potasyum", "42", "mmol/L", "3,5 - 5,1", second="42")
+    assert r.flag == "needs_review" and r.value == 42  # 4,2'ye "duzeltilmez"
+
+
+def test_garbled_value_is_unreadable():
+    r = one("Kalsiyum", "9,O", "mg/dL", "8,8 - 10,6", second="9")
+    assert r.value is None and r.flag == "unreadable" and r.color == "gray"
+
+
+def test_missing_value_does_not_take_reference():
+    r = one("Kalsiyum", "", "mg/dL", "8,8 - 10,6")
+    assert r.value is None and r.ref_low == 8.8
+
+
+def test_low_confidence_needs_review():
+    assert one("Glukoz", "95", "mg/dL", "74 - 106", second="95", score=0.6).flag == "needs_review"
+
+
+def test_thousands_separator_resolved_by_plausibility():
+    r = one("Trombosit", "250.000", "/uL", "150.000 - 400.000", second="250.000")
+    assert r.value == 250000 and r.canonical == 250 and r.flag == "in_range"
+
+
+def test_names_that_change_meaning_are_not_mapped():
+    for n in ("Kreatinin Klirensi", "Glukoz İdrar", "Albumin / Kreatinin Oranı"):
+        assert parse_report(sheet((n, "95", "mg/dL", "74 - 106"))).results == []
+    assert one("hs-Troponin I", "12,5", "ng/L", "< 34", second="12,5").key == "HSTN"
+    assert one("NT-proBNP", "80", "pg/mL", "< 125", second="80").key == "NTPROBNP"
+
+
+def test_multiple_reference_ranges_not_guessed():
+    r = one("Hemoglobin", "12,5", "g/dL", "E: 13 - 17 K: 12 - 16", second="12,5")
+    assert r.flag == "no_reference" and "ref_ambiguous" in r.issues
+
+
+def test_previous_result_column_is_ignored():
+    w = [Word(t, 0.99, (x, 10, x + 110, 34)) for t, x in (("Tahlil", 20), ("Sonuç", 250), ("Önceki Sonuç", 400), ("Birim", 560), ("Referans", 700))]
+    w += [Word(t, 0.99, (x, 60, x + 60, 84)) for t, x in (("Glukoz", 20), ("95", 250), ("188", 400), ("mg/dL", 560), ("74 - 106", 700))]
+    assert parse_report(w).results[0].value == 95
+
+
+def test_hemogram_equation_catches_misread():
+    rep = parse_report(sheet(("RBC", "4,50", "10^6/uL", "3,9 - 5,7"), ("HCT", "40,0", "%", "36 - 50"), ("MCV", "68,9", "fL", "80 - 99")))  # dogrusu 88,9
+    assert all(r.flag == "needs_review" for r in rep.results) and rep.warnings
+
+
+# ---------------------------------------------------------------- EKG
+def test_calibration_text():
+    c = read_calibration(["50 mm/s, 10 mm/mV   LP 40 Hz"])
+    assert (c["speed"], c["gain"]) == (50, 10)
+    assert read_calibration(["25mm/sn 10mm/mV"])["speed"] == 25
+    assert read_calibration(["ID 2510 Kalp"])["speed"] is None
+    assert read_calibration(["25 mm/s", "50 mm/s"])["speed"] is None  # celiski: secme
+
+
+def test_device_values_kept_separate():
+    d = read_device(["HF 70 spm   RR 857 ms", "PR 152 ms  QRS 88 ms", "QT/QTcB 394/425 ms", "Sinusrytme"])
+    assert d["values"] == {"hr": 70, "pr": 152, "qrs": 88, "qt": 394, "qtc": 425} and d["statements"] == ["Sinusrytme"]
+
+
+def _digital(rows, issues=()):
+    from healthvision.ecg.digitizer import Digital, Segment
+
+    return Digital(rows, [Segment("II", 0, 0, rows.shape[1] / 500, True)], "x", 0.1, (10, 10), np.zeros((1, 1, 3), np.uint8), 1.0, 1, "cpu", 2000, list(issues))
+
+
+def synth_ecg(bpm, sec=10):
+    t = np.arange(int(sec * 500)) / 500
+    g = lambda c, w, a: a * np.exp(-((t - c) ** 2) / (2 * w**2))  # noqa: E731
+    return sum(g(b - 0.16, 0.02, 0.15) + g(b - 0.025, 0.008, -0.1) + g(b, 0.01, 1.1) + g(b + 0.03, 0.01, -0.25) + g(b + 0.27, 0.045, 0.3) for b in np.arange(0.5, sec, 60 / bpm))[None]
+
+
+def test_no_numbers_without_calibration():
+    from healthvision.ecg.pipeline import analyze
+
+    d = _digital(synth_ecg(72).astype(np.float32))
+    r = analyze(d, ["Hasta adı"])
+    assert r["status"] == "needs_calibration" and r["measures"] is None and r["findings"] == []
+    ok = analyze(d, ["25 mm/sn 10 mm/mV"])
+    assert ok["status"] == "ok" and abs(ok["measures"]["hr"] - 72) < 1.5
+    # Ayni cizgi 50 mm/sn ile basildiysa hiz iki kattir
+    assert abs(analyze(d, ["50 mm/s 10 mm/mV"])["measures"]["hr"] - 144) < 3
+
+
+def test_speed_recovered_from_printed_device_rate():
+    from healthvision.ecg.pipeline import analyze
+
+    d = _digital(synth_ecg(40).astype(np.float32))  # 50 mm/sn baskisi 25 varsayilinca 40 gorunur
+    r = analyze(d, ["HF 80 spm"])
+    assert r["calibration"]["source"] == "device_rate" and r["calibration"]["speed"] == 50 and abs(r["measures"]["hr"] - 80) < 2
+    assert analyze(d, ["HF 57 spm"])["status"] == "needs_calibration"  # hicbir hiz uymuyor: secme
+
+
+def test_unverified_grid_gives_no_numbers():
+    from healthvision.ecg.pipeline import analyze
+
+    r = analyze(_digital(synth_ecg(72).astype(np.float32), ["grid_scale_uncertain"]), ["25 mm/sn 10 mm/mV"])
+    assert r["status"] == "insufficient" and r["measures"] is None
+
+
+def test_single_lead_gets_no_twelve_lead_findings():
+    from healthvision.ecg.pipeline import analyze
+
+    r = analyze(_digital(synth_ecg(72).astype(np.float32)), ["25 mm/sn 10 mm/mV"])
+    assert r["lead_count"] == 1 and not {"LAD", "RAD", "VOLT"} & {f["key"] for f in r["findings"]} and not any(f["key"].startswith("ST_") for f in r["findings"])
+    x = explain.ecg_explanation(r)
+    assert "normal olduğu anlamına gelmez" in x["summary"] and "112" in str(x["sections"])
+
+
+# ---------------------------------------------------------------- yakalama
+def page(seed, w=900, h=640):
+    rng, im = np.random.default_rng(seed), np.full((h, w, 3), 245, np.uint8)
+    for y in range(40, h - 20, 34):
+        cv2.putText(im, " ".join(str(rng.integers(100, 99999)) for _ in range(8)), (20, y), 0, 0.8, (20, 20, 20), 2)
+    return im
+
+
+class Rig:
+    def __init__(self, photo=False):
+        self.t, self.caps, self.events, self.n, self.photo = 0.0, [], [], 0, photo
+        self.e = CaptureEngine(Settings(), lambda cid: self.photo, self.caps.append, lambda k, d: self.events.append(k), self._id, clock=lambda: self.t)
+
+    def _id(self, kind):
+        self.n += 1
+        return f"{kind}-{self.n}"
+
+    def show(self, im, sec=2.0, conf=0.9, cls="lab"):
+        s = None
+        for _ in range(int(sec * 8)):
+            self.t += 0.125
+            s = self.e.on_frame(b"x", im, [Detection(cls, conf, (0.0, 0.0, 1.0, 1.0))] if im is not None and conf else [])
+        return s
+
+
+def test_same_document_for_30_seconds_is_one_record():
+    r, im = Rig(), page(1)
+    rng = np.random.default_rng(0)
+    for _ in range(30):  # elde titreme
+        M = np.float32([[1, rng.normal(0, 0.01), rng.normal(0, 6)], [rng.normal(0, 0.01), 1, rng.normal(0, 6)]])
+        r.show(cv2.warpAffine(im, M, (900, 640), borderValue=(200, 200, 200)), 1.0)
+    assert len(r.caps) == 1
+
+
+def test_ecg_revisited_is_not_recaptured():
+    r = Rig()
+    r.show(page(1), 3, cls="ecg")
+    r.show(page(2), 6, cls="ecg")
+    assert len(r.caps) == 2
+    r.show(page(1), 6, cls="ecg")  # ilk belgeye geri donus: yeni kayit yok
+    assert len(r.caps) == 2
+
+
+def test_lab_page_turn_is_reread_silently():
+    """Ayni sablonlu yeni tahlil goruntuden ayirt edilemez: atlanmamali, sessizce okunmali."""
+    r, a, b = Rig(), page(1), page(1)
+    b[:, 600:] = page(9)[:, 600:]
+    r.show(a, 8)
+    assert len(r.caps) == 1
+    r.show(None, 1.0)  # sayfa cevrildi
+    r.show(b, 3)
+    assert len(r.caps) == 2 and r.caps[1].meta.get("recheck") == "lab-1" and r.events.count("detected") == 1
+
+
+def test_signal_duplicate_check():
+    from healthvision.pipeline import same_signal
+
+    a = np.vstack([synth_ecg(72), synth_ecg(72) * 0.5]).astype(np.float32)
+    noisy = np.roll(a, 60, axis=1) + np.random.default_rng(0).normal(0, 0.03, a.shape).astype(np.float32)
+    b = np.vstack([synth_ecg(95), synth_ecg(95) * 0.5]).astype(np.float32)
+    assert same_signal(a, noisy) and not same_signal(a, b)
+
+def test_unstable_or_absent_document_not_captured():
+    r = Rig()
+    r.show(page(1), 0.25)
+    r.show(page(1), 5, conf=0)
+    assert not r.caps
+
+
+def test_blurry_document_asks_to_come_closer():
+    r = Rig()
+    r.show(cv2.GaussianBlur(page(1), (0, 0), 9), 6)
+    assert not r.caps and "low_quality" in r.events
+
+
+def test_photo_timeout_falls_back_to_video_frame():
+    r = Rig(photo=True)
+    r.show(page(1), 1.0)
+    assert not r.caps and r.e.pending
+    r.show(page(1), 7)
+    assert len(r.caps) == 1 and r.caps[0].source == "video_frame" and r.caps[0].meta["note"] == "foto_zaman_asimi"
+
+
+def test_good_photo_is_used():
+    r, big = Rig(photo=True), cv2.resize(page(1), None, fx=2, fy=2)
+    r.show(page(1), 1.0)
+    assert r.e.on_photo(r.e.pending[0], b"photo", big, Detection("lab", 0.9, (0, 0, 1, 1)))
+    assert r.caps[0].source == "dat_photo" and r.caps[0].data == b"photo"
+
+
+def test_fingerprint_separates_same_template_different_values():
+    a, b = page(1), page(1)
+    b[:, 450:] = page(9)[:, 450:]  # ayni sablon, farkli sonuc sutunu
+    assert Fingerprint(a).similarity(Fingerprint(a)) > 0.9 > Fingerprint(a).similarity(Fingerprint(b))
+    assert Fingerprint(a).similarity(Fingerprint(page(9))) < 0.2
+
+
+def test_quality_orders_blur():
+    im = page(3)
+    assert assess(im).score > assess(cv2.GaussianBlur(im, (0, 0), 3)).score > assess(cv2.GaussianBlur(im, (0, 0), 9)).score
+
+
+# ---------------------------------------------------------------- arsiv / guvenlik
+@pytest.fixture
+def archive(tmp_path):
+    a = Archive(Vault(tmp_path / "secrets"), tmp_path)
+    yield a
+    a.close()
+
+
+def test_archive_is_encrypted_at_rest(archive, tmp_path):
+    archive.put_file("lab-1", "original.jpg", b"GIZLI-GORUNTU")
+    archive.save({"id": "lab-1", "kind": "lab", "created": 1.0, "status": "ok", "text": "Ayse Yilmaz Glukoz"})
+    blob = b"".join(p.read_bytes() for p in tmp_path.rglob("*") if p.is_file())
+    assert b"GIZLI-GORUNTU" not in blob and b"Yilmaz" not in blob and b"Glukoz" not in blob
+    assert archive.get_file("lab-1", "original.jpg") == b"GIZLI-GORUNTU" and archive.get("lab-1")["text"].startswith("Ayse")
+
+
+def test_delete_removes_files(archive, tmp_path):
+    archive.put_file("ecg-1", "original.jpg", b"x")
+    archive.save({"id": "ecg-1", "kind": "ecg", "created": 1.0, "status": "ok"})
+    assert archive.delete("ecg-1") and archive.get("ecg-1") is None and not (tmp_path / "records" / "ecg-1").exists()
+
+
+def test_path_traversal_blocked(archive):
+    with pytest.raises(ValueError):
+        archive.put_file("..", "..\\evil", b"x")
+
+
+def test_tampered_file_rejected(archive, tmp_path):
+    archive.put_file("ecg-1", "a", b"veri")
+    p = tmp_path / "records" / "ecg-1" / "a.enc"
+    d = bytearray(p.read_bytes())
+    d[-1] ^= 1
+    p.write_bytes(bytes(d))
+    with pytest.raises(Exception):
+        archive.get_file("ecg-1", "a")
+
+
+def test_pairing_code_single_use(tmp_path):
+    d = Devices(tmp_path)
+    c = d.new_pairing_code()
+    assert d.pair("yanlis", "x") is None
+    tok = d.pair(c, "iPhone")
+    assert tok and d.check(tok) and d.pair(c, "ikinci") is None and d.check("sahte") is None
+    assert tok not in d.file.read_text()
+    d.revoke(d.list()[0]["id"])
+    assert d.check(tok) is None
+
+
+# ---------------------------------------------------------------- sohbet
+def test_number_guard():
+    ok = numbers("QRS 92 ms, potasyum 4,2 mmol/L")
+    assert grounded("QRS süresi 92 milisaniye ölçülmüş.", ok) and grounded("Potasyum 4.2 bulunmuş.", ok)
+    assert not grounded("Normal QRS 120 milisaniyenin altındadır.", ok) and grounded("V1 ve B12 için 2 ölçüm var.", ok)
+
+
+def test_find_params_turkish():
+    assert [p.key for p in find_params("Kalsiyum değerim önceki sonuçlara göre değişmiş mi?")] == ["CA"]
+    assert [p.key for p in find_params("Troponin I sonucumu açıkla")] == ["TNI"]
+    assert find_params("Bu EKG'yi açıkla") == []
+
+
+def lab_rec(i, v, pk="a"):
+    r = one("Kalsiyum", v, "mg/dL", "8,8 - 10,6", second=v).dict()
+    return {"id": f"lab-{i}", "kind": "lab", "created": float(i), "status": "ok", "patient_key": pk,
+            "lab": {"results": [r], "subtype": "Biyokimya", "sample_date": None, "warnings": [], "unmapped": []}}
+
+
+def test_context_excludes_other_patients_and_respects_consent(archive):
+    for r in (lab_rec(1, "9,1"), lab_rec(2, "7,7", "b"), lab_rec(3, "11,2")):
+        archive.save(r)
+    c = Conversation(archive, "http://127.0.0.1:1", "k")
+    ctx, used, focus = c.ctx.build("Kalsiyum önceki sonuçlara göre değişmiş mi?", None, True)
+    assert focus == "lab-3" and used == ["lab-3", "lab-1"] and "7,7" not in ctx and "9,1" in ctx
+    ctx, used, _ = c.ctx.build("Kalsiyum önceki sonuçlara göre değişmiş mi?", None, False)
+    assert used == ["lab-3"] and "izni vermedi" in ctx
+
+
+def test_emergency_and_fallback_without_llm(archive):
+    archive.save(lab_rec(3, "11,2"))
+    c = Conversation(archive, "http://127.0.0.1:1", "k")
+
+    async def go(q):
+        return [e async for e in c.ask("x", q)]
+
+    ev = asyncio.run(go("Göğsüm ağrıyor, kalsiyum sonucum ne demek?"))
+    s = [e["text"] for e in ev if e["event"] == "sentence"]
+    assert "112" in s[0] and any("11,2" in x and "üstünde" in x for x in s) and ev[-1]["engine"] == "template"
+
+
+def test_short_notifications_have_no_values():
+    r = lab_rec(1, "11,2")
+    t = explain.say_result(r)
+    assert "Bir parametre" in t and "11" not in t and "alsiyum" not in t
+    assert "Kalsiyum yüksek" in explain.say_result(r, "detailed")
+
+
+def test_detailed_ecg_notification_names_findings():
+    f = [{"name": "Geniş QRS"}, {"name": "ST yükselmesi ile uyumlu görünüm (II, III, aVF)"}]
+    r = {"kind": "ecg", "ecg": {"status": "ok", "findings": f, "measures": {"hr": 84.2}, "rhythm": "Ritim türü belirlenemedi (RR düzenli)"}}
+    t = explain.say_result(r, "detailed")
+    assert "Geniş QRS ve ST yükselmesi ile uyumlu görünüm." in t and "84" in t and "aVF" not in t
+    assert "Geniş QRS" not in explain.say_result(r)  # kisa bildirim ad ve deger icermez
