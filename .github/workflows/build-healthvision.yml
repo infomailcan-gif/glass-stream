@@ -18,7 +18,7 @@ concurrency:
 
 jobs:
   build:
-    runs-on: macos-latest  # macos-26 etiketi sunucu alamiyor (2026-12); ayni imaj
+    runs-on: macos-26-intel  # arm64 Mac sunuculari (macos-26 / macos-latest) kapasite yuzunden is almiyor (2026-12); Intel ayni Xcode 26.6
     timeout-minutes: 30
     defaults:
       run:
