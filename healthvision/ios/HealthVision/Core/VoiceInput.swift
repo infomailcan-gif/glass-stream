@@ -213,7 +213,7 @@ extension AVAudioPCMBuffer {
   var rms: Float {
     guard let d = floatChannelData, frameLength > 0 else { return 0 }
     var s: Float = 0
-    for i in stride(from: 0, to: Int(frameLength), by: 4) { s += d[0][i] * d[0][i] }
+    for i in Swift.stride(from: 0, to: Int(frameLength), by: 4) { s += d[0][i] * d[0][i] }
     return min(1, (s / Float(frameLength / 4 + 1)).squareRoot() * 8)
   }
 }
