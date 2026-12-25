@@ -124,7 +124,7 @@ cd C:\AI\glass-stream\healthvision\training; ..\.venv\Scripts\python.exe eval_lo
 
 Meta DAT SDK'sında (1.0.1-1.2.0) pozlama, HDR, beyaz dengesi ya da odak denetimi **yoktur**; ayar gözlükte yapılamaz.
 
-**Yapılan:** (a) yayında patlamış parlak ekran ya da eşik altı EKG izi sürerse fotoğrafla yoklama; (b) soluklaşmış EKG kırpıntısında arka plan düzleme; (c) parçalı + değişken RR okumalarını reddeden kural; (d) ölen işçinin 5 sn içinde fark edilip yeniden kurulması, tarama kapalıyken de sıcak tutma; (e) okunamayan denemeyle eşleşen yeniden çekimin "mükerrer" sayılıp belgeyi kilitlemesi düzeltildi; (f) `data\logs\trace-*.jsonl` kara kutusu; (g) panel önizlemesi MJPEG.
+**Yapılan:** (a) yayında patlamış parlak ekran ya da eşik altı EKG izi sürerse fotoğrafla yoklama; (b) soluklaşmış EKG kırpıntısında arka plan düzleme; (c) parçalı + değişken RR okumalarını reddeden kural; (d) ölen işçinin 5 sn içinde fark edilip yeniden kurulması, tarama kapalıyken de sıcak tutma; (e) okunamayan denemeyle eşleşen yeniden çekimin "mükerrer" sayılıp belgeyi kilitlemesi düzeltildi; "yaklaşın" denildikten sonra belge kadrajda 1,25 kat büyürse bekleme erken biter; sunucu çalışırken bilgisayarı uyanık tutar (güç planı prizde 5 dk boşta kalınca uyutuyordu); (f) `data\logs\trace-*.jsonl` kara kutusu; (g) panel önizlemesi MJPEG.
 
 **Algılayıcı, benzetilmiş aşırı pozlama** (18 fotoğraf, 720 piksel kare; doğrusal ışıkta kazanç + perdeleme + taşma + mavi-yeşil kayma + JPEG 60). EKG güveni ≥ 0,55 oranı:
 
@@ -176,7 +176,7 @@ Düzleme yalnızca parlama imzasında uygulanır (pikselin ≥ %20'si doymuş **
 **iPhone (derlendi, cihazda denenmedi):** Meta belgesine göre HFP ses yolu kamera yayını başlamadan önce *ses akar durumda* kurulmalı; önceki sürüm yolu seçip bırakıyor, ilk ses yayın başladıktan sonra açılıyordu (bildirimin gözlükten duyulmamasının olası nedeni). Artık tarama boyunca boş bir ses motoru çalışıyor. Yayın açıkken kullanılamayan `Camera.photo` yolu ("Stream and Photo cannot use the camera at the same time") kaldırıldı. Canlı yayın kalitesi seçeneği, gerçek yayın boyutu göstergesi ve sunucunun kara kutusuna durum bildirimi eklendi.
 
 ```powershell
-cd C:\AI\glass-stream\healthvision\server; ..\.venv\Scripts\python.exe -m pytest tests -q   # 83/83
+cd C:\AI\glass-stream\healthvision\server; ..\.venv\Scripts\python.exe -m pytest tests -q   # 84/84
 ```
 
 ## 5. EKG bulguları (PTB-XL, kâğıt düzeni, test yarısı)
@@ -234,7 +234,7 @@ Sıfır gözlenmesi sıfır olasılık demek değildir; fotoğrafta %95 güvenle
 | Görsel mükerrer denetimi | Aynı antetli farklı tahlil atlanabilirdi | Tahlilde karar okunan değerlere bırakıldı |
 | `250.000` referansı | Normal trombosit "yüksek" | Referans da olabilirlik sınırıyla okunuyor |
 
-## 8. Otomatik testler: 83/83
+## 8. Otomatik testler: 84/84
 
 ```powershell
 cd C:\AI\glass-stream\healthvision\server; ..\.venv\Scripts\python.exe -m pytest tests -q
