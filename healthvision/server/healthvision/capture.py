@@ -68,7 +68,12 @@ class CaptureEngine:
     SAME = 0.45
     LATCH_LOST_S = 2.0  # belge bu kadar gorunmezse kilit kalkar (ama yakin gecmisle yine karsilastirilir)
     RECHECK_S = 5.0  # tahlilde iki sessiz okuma arasindaki en kisa sure
-    MIN_ECG_PX = 220_000  # EKG kirpintisi bundan az pikselse kalp hizi bile guvenilmez (eval_lowres: 650x460 calisiyor, 678x276 calismiyor)
+    # EKG kirpintisi bundan az pikselse analiz denenmez. Eskiden 220 000 idi ve altinda "cok uzak, yaklasin" deniyordu;
+    # kirmizi alanda hekim yaklasamaz, kucuk EKG'yi sistem kendisi buyutup okur. Olcum (glare_eval, bugunku kabul
+    # kurallariyla): 110 000 pikselde (380 px genislik) 18 EKG'nin 6'si, 164 000'de 9'u, 234 000'de 13'u okunuyor ve
+    # kabul edilenlerin HEPSI kalp hizinda +-5 icinde. Okunamayan sessizce gecilir.
+    MIN_ECG_PX = 80_000
+    MIN_FRAME_ECG_PX = 220_000  # foto alinamayip elde yalnizca video karesi kaldiysa: bundan kucuk kare analiz edilmez
     PHOTO_PX = 1080 * 1440  # DAT akis fotografinin boyutu (gercek cihazda olculdu)
     # Yoklama: canli yayinda belge SECILEMIYOR ama orada olabilir -> fotograf cekip ona bakilir.
     WEAK_CONF = 0.30  # esigin altinda kalan ama suren EKG izi (parlama / dusuk cozunurluk)
@@ -400,13 +405,15 @@ class CaptureEngine:
     def _finish(self, cid: str, best: Candidate, photo, note: str | None = None, cue: tuple[str, float] | None = None) -> None:
         now = self.clock()
         if best.det.cls == "ecg":
-            # Cok kucuk EKG (uzaktan): analiz bosa gider ve yaniltici sonuc verebilir; hemen "yaklasin" de
+            # Okunamayacak kadar kucuk EKG: analiz denenmez ve hekime bir sey SOYLENMEZ (hub: sessiz olay)
             src, box = (photo[1], photo[2].box) if photo else (best.image, best.det.box)
-            if self._area(box) * src.shape[0] * src.shape[1] < self.MIN_ECG_PX:
+            px = self._area(box) * src.shape[0] * src.shape[1]
+            lost = photo is None and note in ("foto_alinamadi", "foto_zaman_asimi") and px < self.MIN_FRAME_ECG_PX
+            if lost or px < self.MIN_ECG_PX:
                 self.best, self.low_since, self._recheck = None, None, None
                 self._since = self._req_at = None
                 self.window.clear()
-                if photo is None and note in ("foto_alinamadi", "foto_zaman_asimi"):
+                if lost:
                     # Telefon fotografi veremedi (Bluetooth yavas) ve elde yalnizca kucuk video karesi var: bu
                     # "uzak" demek DEGILDIR. Sessizce vazgec, artan araliklarla yeniden dene (her istek yayini durduruyor).
                     self._photo_fails += 1

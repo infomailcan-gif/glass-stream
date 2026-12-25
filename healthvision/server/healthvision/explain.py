@@ -188,7 +188,7 @@ def say_result(rec: dict, detail: str = "short") -> str:
         if e["status"] == "needs_calibration":
             return "EKG tarandı ama kâğıt hızı okunamadı. Ölçüm için uygulamada kalibrasyonu onaylayın."
         if e["status"] != "ok":
-            return "EKG okunamadı. Biraz yaklaşın ve düz bakın."
+            return "EKG okunamadı."
         m, n = e["measures"], len(e["findings"])
         assumed = " Kâğıt hızı yirmi beş varsayıldı." if (e.get("calibration") or {}).get("source") == "assumed" else ""
         if e.get("limited"):  # dusuk cozunurluk: yalnizca hiz ve duzen
@@ -215,7 +215,7 @@ def say_result(rec: dict, detail: str = "short") -> str:
     if rec["kind"] == "lab":
         rs = rec["lab"]["results"]
         if not rs:
-            return "Tahlil okunamadı. Yaklaşın ya da ekranı büyütün."
+            return "Tahlil okunamadı."
         out, rev = [r for r in rs if r["flag"] in ("high", "low")], [r for r in rs if r["flag"] in ("needs_review", "unreadable")]
         t = "Tahlil tarandı. " + (f"{_NUM.get(len(out), len(out)).capitalize() if len(out) in _NUM else len(out)} parametre belge üzerindeki referans aralığının dışında. "
                                   if out else "Okunan değerler belgedeki referans aralığında. " if not rev else "")
@@ -228,12 +228,10 @@ def say_result(rec: dict, detail: str = "short") -> str:
 
 
 def say_low_quality(reasons: list[str]) -> str:
+    # Kirmizi alanda hekime TALIMAT verilmez ("yaklasin", "aciyi degistirin", "sabit tutun"): sistem elindeki
+    # goruntuyu kendisi buyutup duzeltir; okuyamadiysa yalnizca durumu soyler. Bos metin: hic konusulmaz.
     if "ekran_parlak" in reasons:  # monitor hem yayinda hem fotografta patlak: icerik secilemiyor
-        return "Ekran çok parlak, içerik seçilemiyor. Biraz yaklaşın ya da ekran parlaklığını kısın."
-    if "parlama" in reasons:
-        return "Belgede parlama var. Açıyı biraz değiştirin."
+        return "Ekran çok parlak, içerik seçilemiyor."
     if "karanlik" in reasons:
-        return "Ortam karanlık. Belgeyi daha aydınlık bir yerde görüntüleyin."
-    if "uzak" in reasons:
-        return "Çok uzak. Biraz yaklaşın."
-    return "Görüntü bulanık. Başınızı kısa süre sabit tutun."
+        return "Ortam karanlık, belge seçilemiyor."
+    return ""  # uzak / bulanik / parlama: sessiz, sistem kendisi yeniden dener

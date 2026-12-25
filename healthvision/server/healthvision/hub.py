@@ -437,10 +437,9 @@ class Hub:
                 self.speak(explain.say_detected(d["cls"]), dedupe_s=4)
         elif ev == "duplicate":
             self._say_known(d.get("record"))
-        elif ev == "too_far":
-            self.speak(explain.say_low_quality(["uzak"]), dedupe_s=20)
-        elif ev == "low_quality":
-            self.speak(explain.say_low_quality(d["reasons"]), dedupe_s=15)
+        elif ev == "low_quality":  # "too_far" dahil: hekime talimat verilmez (bos metin = sessiz)
+            if text := explain.say_low_quality(d["reasons"]):
+                self.speak(text, dedupe_s=30)
         elif ev in ("probe_empty", "probe_known", "unconfirmed", "photo_lost"):
             # Onceki uygulama surumu "Fotograf cekiliyor" yazisini ancak bu olayla kaldirir (ses YOK: speak cagrilmaz)
             self.emit({"type": "hv_event", "event": "too_far", "silent": True})

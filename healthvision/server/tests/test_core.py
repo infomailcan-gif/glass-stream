@@ -467,7 +467,7 @@ def test_limited_ecg_is_recaptured_only_when_closer():
 
 
 def test_tiny_ecg_is_not_analysed_but_asks_to_come_closer():
-    r, small = Rig(photo=True), cv2.resize(page(1), (500, 360))  # 0,18 MP: kalp hizi bile guvenilmez
+    r, small = Rig(photo=True), cv2.resize(page(1), (300, 220))  # 0,07 MP: okunamayacak kadar kucuk
     r.show(page(1), 1.0, cls="ecg")
     r.e.on_photo(r.e.pending[0], b"p", small, Detection("ecg", 0.9, (0, 0, 1, 1)))
     assert not r.caps and "too_far" in r.events and r.e.latched is None
@@ -504,9 +504,13 @@ def test_low_res_stream_frame_still_requests_photo():
     r.e.can_photo = lambda: True
     look(r)
     assert r.e.pending is not None and "low_quality" not in r.events
-    far = Rig(photo=True)  # belge kadrajin %8'i: fotografta bile yetersiz -> foto istemeden "yaklasin"
+    far = Rig(photo=True)  # belge kadrajin %8'i (fotografta ~124 000 piksel): artik "yaklasin" denmez, foto cekilip buyutulerek okunur
     far.e.can_photo = lambda: True
-    assert look(far, (0.3, 0.4, 0.7, 0.6))["state"] == "low_quality" and far.e.pending is None and "low_quality" in far.events
+    assert look(far, (0.3, 0.4, 0.7, 0.6))["state"] == "capturing" and far.e.pending is not None and "low_quality" not in far.events
+    tiny = Rig(photo=True)  # kadrajin %2'si: okunamayacak kadar kucuk -> foto istenmez (hub bunu sessiz gecer)
+    tiny.e.can_photo = lambda: True
+    assert look(tiny, (0.4, 0.45, 0.6, 0.55))["state"] == "low_quality" and tiny.e.pending is None
+    assert explain.say_low_quality(["uzak"]) == "" and "yaklaş" not in explain.say_low_quality(["ekran_parlak"]).lower()
 
 
 class ProbeRig(Rig):
@@ -638,7 +642,7 @@ def test_probe_photo_failure_retries_soon_and_tiny_ecg_says_come_closer():
     assert r.e.probe is None and not r.caps
     r.look(washed_screen(), 3.5)
     assert len(r.asked) == 2  # foto alinamadi: 3 sn sonra yeniden
-    small = cv2.resize(page(1), (500, 360))  # 0,18 MP
+    small = cv2.resize(page(1), (300, 220))  # 0,07 MP
     r.e.on_photo(r.asked[1][0], b"p", small, Detection("ecg", 0.9, (0, 0, 1, 1)))
     assert not r.caps and "too_far" in r.events and "detected" not in r.events  # "okunuyor" deyip ardindan "uzak" demez
     r.look(washed_screen(), 11)
@@ -650,7 +654,7 @@ def test_probe_photo_failure_retries_soon_and_tiny_ecg_says_come_closer():
 def test_coming_closer_after_too_far_probes_at_once_and_failed_photos_back_off():
     r = ProbeRig()
     r.look(washed_screen(), 1.5)
-    r.e.on_photo(r.asked[0][0], b"p", cv2.resize(page(1), (500, 360)), Detection("ecg", 0.9, (0, 0, 1, 1)))
+    r.e.on_photo(r.asked[0][0], b"p", cv2.resize(page(1), (300, 220)), Detection("ecg", 0.9, (0, 0, 1, 1)))
     assert "too_far" in r.events
     near = np.full((1280, 720, 3), 45, np.uint8)
     near[560:1160, 0:720] = (255, 236, 120)  # ayni ekran, kadrajda 1,5 kat buyuk: hekim yaklasti
