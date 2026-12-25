@@ -117,7 +117,7 @@ final class AppModel {
         guard let self else { return }
         self.online = on
         if on {
-          self.events?.send(["type": "hello", "caps": ["photo", "speech"], "app": AppModel.build])
+          self.events?.send(["type": "hello", "caps": ["photo", "speech", "hires"], "app": AppModel.build])
           if self.scanning { self.events?.send(["type": "session", "on": true, "source": "phone"]) }
           await self.refresh()
         }
@@ -198,7 +198,11 @@ final class AppModel {
     case "hv_speak":
       if let t = o["text"] as? String { speaker.notify(t, attention: o["level"] as? String == "attention") }
     case "hv_capture_request":
-      if let id = o["id"] as? String { Task { await self.capture(id) } }
+      if let id = o["id"] as? String {
+        let hires = o["hires"] as? Bool ?? false
+        let box = (o["box"] as? [NSNumber])?.map { $0.doubleValue }
+        Task { if hires { await self.captureDetail(id, box: box) } else { await self.capture(id) } }
+      }
     case "hv_event": handleEvent(o)
     case "hv_record":
       guard let r = o["record"], let rd = try? JSONSerialization.data(withJSONObject: r) else { return }
@@ -276,6 +280,41 @@ final class AppModel {
       if (try? await api.data(api.request("/capture/\(id)/photo", "POST", body: d, type: "image/jpeg"))) != nil { return }
     }
     events?.send(["type": "photo_failed", "id": id])
+  }
+
+  /// Ayrintili okuma icin gozlugun 12 MP fotografi. Sunucu hizli sonucu soyledikten sonra ister; yayin bu sirada
+  /// kisa sure durur. box: belgenin 1080x1440 fotograftaki yeri (0-1); yalnizca o bolge (payli) gonderilir.
+  private func captureDetail(_ id: String, box: [Double]?) async {
+    guard let api else { return }
+    phase = "Ayrıntı için 12 MP fotoğraf çekiliyor"
+    defer { if phase == "Ayrıntı için 12 MP fotoğraf çekiliyor" { phase = nil } }
+    if let raw = await glass.detailPhoto(), let jpeg = Self.prepareDetail(raw, box: box) {
+      lastPhoto = UIImage(data: jpeg)
+      if (try? await api.data(api.request("/capture/\(id)/photo", "POST", body: jpeg, type: "image/jpeg"))) != nil { return }
+    }
+    events?.send(["type": "photo_failed", "id": id])
+  }
+
+  /// HEIC -> dik JPEG. Belgenin yeri biliniyorsa cevresinde %25 payla kirpilir (bas arada oynamis olabilir):
+  /// 12 MP'nin tamami 2-4 MB tutar, kirpilmis hali ~1 MB; yukleme o kadar kisalir.
+  static func prepareDetail(_ data: Data, box: [Double]?) -> Data? {
+    guard let img = UIImage(data: data), img.size.width > 0, img.size.height > 0 else { return nil }
+    let size = img.size
+    var rect = CGRect(origin: .zero, size: size)
+    if let b = box, b.count == 4, size.height > size.width {  // kutu dik fotografa gore; yatay gelen goruntu kirpilmaz
+      let w = b[2] - b[0], h = b[3] - b[1]
+      let x0 = max(0, b[0] - 0.25 * w), y0 = max(0, b[1] - 0.25 * h), x1 = min(1, b[2] + 0.25 * w), y1 = min(1, b[3] + 0.25 * h)
+      if x1 - x0 > 0.05, y1 - y0 > 0.05 {
+        rect = CGRect(x: x0 * size.width, y: y0 * size.height, width: (x1 - x0) * size.width, height: (y1 - y0) * size.height)
+      }
+    }
+    let f = UIGraphicsImageRendererFormat()
+    f.scale = 1
+    f.opaque = true
+    let out = UIGraphicsImageRenderer(size: rect.size, format: f).image { _ in
+      img.draw(at: CGPoint(x: -rect.minX, y: -rect.minY))
+    }
+    return out.jpegData(compressionQuality: 0.85)
   }
 
   // MARK: - Kayit islemleri

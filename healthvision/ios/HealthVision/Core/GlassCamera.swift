@@ -36,25 +36,36 @@ final class GlassCamera {
   @ObservationIgnored private var restarts = 0
   @ObservationIgnored private var photoGen = 0
   @ObservationIgnored let stats = FrameStats()
+  // 12 MP fotograf (SDK'nin ayri Photo yolu)
+  var detailProgress: Double?  // aktarim orani (0-1); nil: cekim yok
+  @ObservationIgnored private var photoState: PhotoState = .stopped
+  @ObservationIgnored private var photoWired = false
+  @ObservationIgnored private var detailWaiter: CheckedContinuation<Data?, Never>?
+  @ObservationIgnored private var detailGen = 0
 
   /// Gozluk yayini (Ayarlar > Gozluk). Yayin Bluetooth uzerinden gelir ve bandi dardir: cozunurluk ile kare
   /// hizi ayni anda yukselmez; bant yetmeyince gozluk cozunurlugu kendisi bir basamak dusurur (720 -> 504).
   /// Meta belgesi: daha dusuk kare hizi istemek ayni bantta daha az sikistirilmis (daha net) kare verir.
   enum StreamMode: String, CaseIterable, Identifiable {
-    case sharp, smooth, detail
+    case fast, sharp, smooth, detail
     var id: String { rawValue }
     var title: String {
       switch self {
+      case .fast: return "Gecikmesiz · 504p · 15 kare/sn"
       case .sharp: return "Dengeli · 720p · 15 kare/sn"
       case .smooth: return "Akıcı · 504p · 24 kare/sn"
       case .detail: return "Net · 720p · 7 kare/sn"
       }
     }
-    var resolution: StreamingResolution { self == .smooth ? .medium : .high }
+    var resolution: StreamingResolution { self == .smooth || self == .fast ? .medium : .high }
     var frameRate: UInt { self == .smooth ? 24 : self == .detail ? 7 : 15 }
   }
-  var streamMode = StreamMode(rawValue: UserDefaults.standard.string(forKey: "streamMode") ?? "") ?? .sharp {
-    didSet { UserDefaults.standard.set(streamMode.rawValue, forKey: "streamMode") }
+  /// Varsayilan "Gecikmesiz": 720p ile baslayinca Bluetooth bandi yetmiyor, goruntu 4-5 sn geriden geliyor ve gozluk
+  /// cozunurlugu kendisi 360p'ye kadar dusuruyordu (gercek oturum 2026-12-25). Analiz yayin karesinden degil
+  /// fotograftan yapildigi icin yayinin isi yalnizca belgeyi fark etmek: dusuk bant, dusuk gecikme.
+  /// Anahtar "streamMode2": eski surumde kayitli "sharp" secimi yeni varsayilani ezmesin.
+  var streamMode = StreamMode(rawValue: UserDefaults.standard.string(forKey: "streamMode2") ?? "") ?? .fast {
+    didSet { UserDefaults.standard.set(streamMode.rawValue, forKey: "streamMode2") }
   }
 
   init(wearables: any WearablesInterface) {
@@ -157,7 +168,11 @@ final class GlassCamera {
     camera?.stop()
     camera = nil
     stream = nil
+    photoWired = false
+    photoState = .stopped
+    detailProgress = nil
     deliver(nil)
+    deliverDetail(nil)
     session?.stop()
     running = false
     preview = nil
@@ -170,6 +185,7 @@ final class GlassCamera {
     if s == .stopped {
       sessionBag.clear()
       streamBag.clear()
+      photoWired = false
       session = nil
       camera = nil
       stream = nil
@@ -255,8 +271,8 @@ final class GlassCamera {
   /// Resmi DAT fotografi (1080x1440). Akis acik kalir; gozluk bu sirada yayini kisa sure duraklatir.
   /// SDK'nin ayri fotograf yolu (Camera.photo, 3024x4032'ye kadar) yayin acikken KULLANILAMAZ ("Stream and
   /// Photo cannot use the camera at the same time", Meta) ve aktarimi dakikalar surer: o yol kaldirildi.
-  func photo(timeout: Double = 5) async -> Data? {
-    guard let stream, streamState == .streaming, photoWaiter == nil else { return nil }
+  func photo(timeout: Double = 9) async -> Data? {  // 5 sn iken zayif Bluetooth'ta 4-5 sn'lik aktarimlar bosa gidiyordu
+    guard let stream, streamState == .streaming, photoWaiter == nil, detailWaiter == nil else { return nil }
     return await withCheckedContinuation { (c: CheckedContinuation<Data?, Never>) in
       photoWaiter = c
       guard stream.capturePhoto(format: .jpeg) else {
@@ -281,6 +297,74 @@ final class GlassCamera {
     guard let w = photoWaiter else { return }
     photoWaiter = nil
     photoGen += 1
+    w.resume(returning: d)
+  }
+
+  // MARK: - 12 MP fotograf
+
+  /// Gozlugun tam cozunurluklu fotografi (3024x4032). Yayin fotografi 1080x1440 ile sinirli; monitordeki tam sayfa
+  /// EKG'de bu mm basina 2-3 piksel eder ve QRS / QT / aks / ST olculemez. SDK'da yayin ile Photo ayni anda
+  /// kamerayi kullanamaz (Meta): yayin durdurulur, fotograf cekilir, yayin yeniden baslatilir. Bluetooth'ta
+  /// aktarim 10-50 sn surebilir; hizli sonuc (kalp hizi, ritim) bundan ONCE soylenmis olur.
+  func detailPhoto(timeout: Double = 50) async -> Data? {
+    guard let camera, let stream, streamState == .streaming, photoWaiter == nil, detailWaiter == nil, detailProgress == nil else { return nil }
+    let p = camera.photo
+    if !photoWired {
+      photoWired = true
+      p.statePublisher.listen { [weak self] s in
+        Task { @MainActor in self?.photoState = s }
+      }.store(in: streamBag)
+      p.photoDataPublisher.listen { [weak self] d in
+        let data = d.imageData
+        Task { @MainActor in self?.deliverDetail(data) }
+      }.store(in: streamBag)
+      p.errorPublisher.listen { [weak self] e in
+        let text = "\(e)"
+        Task { @MainActor in
+          NSLog("[foto12] hata: \(text)")
+          self?.deliverDetail(nil)
+        }
+      }.store(in: streamBag)
+      p.transferProgressPublisher.listen { [weak self] t in
+        let f = t.fraction
+        Task { @MainActor in if self?.detailProgress != nil { self?.detailProgress = f } }
+      }.store(in: streamBag)
+    }
+    detailProgress = 0
+    stream.stop()
+    await wait(2.5) { self.streamState == .stopped }
+    try? await Task.sleep(nanoseconds: 750_000_000)  // gozluk kamerasi yayin durduktan sonra kisa sure mesgul kaliyor (Meta)
+    p.start()
+    await wait(6) { self.photoState == .started }
+    var data: Data?
+    if photoState == .started, running {
+      data = await withCheckedContinuation { (c: CheckedContinuation<Data?, Never>) in
+        detailWaiter = c
+        detailGen += 1
+        let g = detailGen
+        p.capturePhoto(resolution: .full, quality: .medium)
+        Task { [weak self] in
+          try? await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
+          if self?.detailGen == g { self?.deliverDetail(nil) }
+        }
+      }
+    }
+    p.stop()
+    await wait(3) { self.photoState == .stopped }
+    detailProgress = nil
+    if running, self.stream != nil { stream.start() }  // yayina don
+    return data
+  }
+
+  private func wait(_ seconds: Double, until done: () -> Bool) async {
+    let end = Date().addingTimeInterval(seconds)
+    while !done(), Date() < end { try? await Task.sleep(nanoseconds: 100_000_000) }
+  }
+
+  private func deliverDetail(_ d: Data?) {
+    guard let w = detailWaiter else { return }
+    detailWaiter = nil
+    detailGen += 1
     w.resume(returning: d)
   }
 }
