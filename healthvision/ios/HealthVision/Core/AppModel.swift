@@ -32,6 +32,8 @@ final class AppModel {
   var streamH = 0
   var scanning = false
   var scanStarted: Date?
+  var visiting = false  // Vizit: EKG taramasi kapali, nabiz olculuyor
+  var visit: VisitState?
   var lastPhoto: UIImage?
   var phase: String?  // yakalama asamasi metni
   var records: [Record] = []
@@ -118,7 +120,7 @@ final class AppModel {
         self.online = on
         if on {
           self.events?.send(["type": "hello", "caps": ["photo", "speech", "hires"], "app": AppModel.build])
-          if self.scanning { self.events?.send(["type": "session", "on": true, "source": "phone"]) }
+          if self.scanning { self.events?.send(["type": "session", "on": true, "source": "phone", "mode": self.visiting ? "visit" : "ecg"]) }
           await self.refresh()
         }
       }
@@ -151,11 +153,13 @@ final class AppModel {
 
   // MARK: - Tarama oturumu (kullanici baslatir / durdurur)
 
-  func startScan() {
+  func startScan(visit: Bool = false) {
     guard let server else { alert = "Önce bilgisayarla eşleştirin (Ayarlar)."; return }
     guard glass.registered else { alert = "Önce gözlüğü Meta AI ile eşleştirin (Ayarlar)."; return }
     guard !scanning else { return }
     scanning = true
+    visiting = visit
+    self.visit = nil
     scanStarted = Date()
     live = LiveState()
     lastPhoto = nil
@@ -166,13 +170,25 @@ final class AppModel {
     f.connect()
     frames = f
     glass.onFrame = { [weak f] d in f?.push(d) }
-    events?.send(["type": "session", "on": true, "source": "phone"])
+    events?.send(["type": "session", "on": true, "source": "phone", "mode": visit ? "visit" : "ecg"])
     glass.start()
+  }
+
+  /// Vizit butonu. Tarama kapaliysa kamerayi Vizit ile acar; aciksa sunucuda EKG taramasi ile Vizit arasinda gecer.
+  func toggleVisit() {
+    if !scanning { startScan(visit: true); return }
+    visiting.toggle()
+    visit = nil
+    phase = nil
+    live = LiveState()
+    events?.send(["type": "visit", "on": visiting])
   }
 
   func stopScan() {
     guard scanning else { return }
     scanning = false
+    visiting = false
+    visit = nil
     scanStarted = nil
     glass.stop()
     glass.onFrame = nil
@@ -191,7 +207,11 @@ final class AppModel {
     guard let d = raw.data(using: .utf8), let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any], let type = o["type"] as? String else { return }
     switch type {
     case "hv_live": handleLive(o)
+    case "hv_visit":
+      if scanning, visiting, let v = try? JSONDecoder().decode(VisitState.self, from: d) { visit = v }
+    case "hv_speak_cancel": speaker.stop()  // hasta degisti: onceki hastanin cumlesi okunmasin
     case "hv_state":
+      if scanning, o["session"] is [String: Any], let m = o["mode"] as? String { visiting = m == "visit" }  // panelden de degistirilebilir
       services = o["services"] as? [String: Bool] ?? [:]
       speechDetail = o["speech_detail"] as? String ?? speechDetail
       serverLatency = (o["latency"] as? [String: Any] ?? [:]).compactMapValues { ($0 as? NSNumber)?.doubleValue }

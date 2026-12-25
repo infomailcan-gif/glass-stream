@@ -149,7 +149,7 @@ def revoke(did: str):
 @app.get("/api/health")
 def health():
     s = hub.services()
-    return {"ok": all(v.get("ready") for k, v in s.items() if k not in ("conversation", "speech_recognition", "text_to_speech")), "services": s}
+    return {"ok": all(v.get("ready") for k, v in s.items() if k not in ("conversation", "speech_recognition", "text_to_speech", "visit")), "services": s}
 
 
 @app.get("/api/health/{name}")
@@ -182,12 +182,14 @@ def patch_settings(p: SettingsPatch):
 
 # ---------------------------------------------------------------- tarama oturumu
 @app.post("/api/session/start")
-def session_start(source: str = "phone"):
+def session_start(source: str = "phone", mode: str | None = None):
     if source not in ("phone", "relay"):
         raise HTTPException(422, "Geçersiz kaynak")
+    if mode not in (None, "ecg", "visit"):
+        raise HTTPException(422, "Geçersiz mod")
     if source == "relay":
         settings.relay_enabled = True
-    return hub.start_session(source)
+    return hub.start_session(source, mode)
 
 
 @app.post("/api/session/stop")
@@ -195,6 +197,20 @@ def session_stop():
     settings.relay_enabled = False
     hub.stop_session()
     return {"ok": True}
+
+
+@app.post("/api/visit/start")
+def visit_start(source: str = "phone"):
+    """Vizit modu: EKG taramasi durur, gorulen kisinin nabzi olculur. Oturum yoksa baslatir."""
+    if hub.session is None:
+        session_start(source, "visit")
+    return hub.set_visit(True)
+
+
+@app.post("/api/visit/stop")
+def visit_stop():
+    """EKG taramasina doner; oturum surer."""
+    return hub.set_visit(False)
 
 
 async def _image(req: Request) -> bytes:
@@ -427,13 +443,16 @@ async def _ws_open(ws: WebSocket) -> bool:
 
 @app.websocket("/ingest")
 async def ingest(ws: WebSocket):
-    """GlassBridge ile AYNI kare protokolu: {"type":"seq","n":N}, ardindan ikili JPEG; cevap {"type":"ack"}."""
+    """GlassBridge ile AYNI kare protokolu: {"type":"seq","n":N}, ardindan ikili JPEG; cevap {"type":"ack"}.
+
+    Istege bagli "t": karenin telefondaki zamani (ms). Vizit'te nabiz bu zamana gore hesaplanir.
+    """
     if not await _ws_open(ws):
         return
     hub.sources += 1
     hub.trace.log("ingest_open", sources=hub.sources)
     hub.push_state()
-    seq = None
+    seq = t_ms = None
     try:
         while True:
             m = await ws.receive()
@@ -442,10 +461,13 @@ async def ingest(ws: WebSocket):
             if (t := m.get("text")) is not None:
                 with contextlib.suppress(ValueError, AttributeError):
                     d = json.loads(t)
-                    seq = int(d["n"]) if d.get("type") == "seq" else seq
+                    if d.get("type") == "seq":
+                        seq, t_ms = int(d["n"]), None
+                        t_ms = float(d["t"]) if d.get("t") is not None else None
             elif (b := m.get("bytes")) and len(b) < 8 * 1024 * 1024:
                 await ws.send_text('{"type":"ack"}')
-                hub.on_frame(b, seq)
+                hub.on_frame(b, seq, t_ms)
+                t_ms = None
     except (WebSocketDisconnect, RuntimeError):
         pass
     finally:
@@ -491,7 +513,9 @@ async def ws_mobile(ws: WebSocket):
             elif t == "conversation_new":
                 await send({"type": "hv_answer", "event": "new", "conversation": hub.conv.new()})
             elif t == "session":
-                session_start(b.get("source", "phone")) if b.get("on") else session_stop()
+                session_start(b.get("source", "phone"), b.get("mode")) if b.get("on") else session_stop()
+            elif t == "visit":
+                visit_start() if b.get("on") else visit_stop()
             elif t == "photo_failed" and b.get("id"):
                 hub.photo_failed(b["id"])
     except (WebSocketDisconnect, RuntimeError, ValueError):

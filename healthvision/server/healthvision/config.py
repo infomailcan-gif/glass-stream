@@ -15,7 +15,36 @@ TOOLS = ROOT / ".tools"
 SETTINGS_FILE = DATA / "settings.json"
 
 
+class VisitSettings(BaseModel):
+    """Vizit modu: kamera ile nabiz / solunum on tahmini, hasta takibi, hasta monitoru okuma.
+
+    Her model tek tek kapatilabilir (data/settings.json -> "visit"). Dogruluk henuz olculmedi (docs/VIZIT.md).
+    """
+
+    # Modeller
+    face_model: bool = True  # MediaPipe Face Landmarker (kapaliysa nabiz olculmez)
+    pose_model: bool = True  # MediaPipe Pose (gogus / karin bolgesi)
+    monitor_ocr: bool = True
+    rhythmformer: bool = True
+    rhythmformer_weights: str = "PURE_cross_RhythmFormer.pth"
+    bigsmall: bool = True
+    cliffphys: bool = True  # RAFT-Small optik akisiyla birlikte calisir
+    neural_device: str = Field("auto", pattern="^(auto|cuda|cpu)$")
+    neural_min_vram_mb: int = 700  # bos VRAM bunun altindaysa sinir aglari CPU'da calisir (EKG iscisine dokunulmaz)
+    # Zamanlama
+    max_patients: int = Field(3, ge=1, le=6)  # ayni anda olculen kisi
+    person_every: int = Field(3, ge=1, le=15)  # YOLO kac karede bir
+    queue_frames: int = Field(30, ge=4, le=120)  # sinirli kuyruk: dolunca en eski kare atilir
+    ocr_every_s: float = 1.2
+    ocr_whole_s: float = 3.5  # ekran bulunamadiysa kadrajin tamamini okuma araligi
+    neural_every_s: float = 2.5
+    nn_keep_s: float = 120.0  # Vizit kapaninca sinir aglari bu kadar daha bellekte kalir, sonra VRAM / RAM EKG'ye birakilir
+    # Ses
+    say_insufficient: bool = True
+
+
 class Settings(BaseModel):
+    visit: VisitSettings = VisitSettings()
     # Ag: telefon TLS portuna baglanir, panel yalnizca bu bilgisayardan acilir
     tls_port: int = 8443
     panel_port: int = 8101
@@ -67,7 +96,7 @@ def load_settings() -> Settings:
     for name in Settings.model_fields:
         env = os.environ.get("HV_" + name.upper())
         if env is not None:
-            data[name] = env
+            data[name] = json.loads(env) if name == "visit" else env
     return Settings(**data)
 
 

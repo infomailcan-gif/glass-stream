@@ -26,6 +26,7 @@ main{display:grid;grid-template-columns:minmax(300px,380px) minmax(0,1fr);gap:16
 .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 #live{position:relative;background:#05080B;border-radius:10px;overflow:hidden;min-height:180px;display:grid;place-items:center;color:var(--mute)}
 #live img{display:block;width:100%}#live [hidden]{display:none}#box{position:absolute;border:2px solid var(--accent);border-radius:6px;display:none}
+#ov{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}#vcard[hidden]{display:none}#vcard canvas{width:100%;height:44px;display:block}#vit br{display:none}.btn:disabled{opacity:.45;cursor:default}
 #box b{position:absolute;left:-2px;top:-24px;background:var(--accent);color:#06121C;font-size:12px;padding:1px 7px;border-radius:5px 5px 0 0;white-space:nowrap}
 dl{display:grid;grid-template-columns:auto 1fr;gap:4px 14px;margin:10px 0 0;font-size:13.5px}dt{color:var(--mute)}dd{margin:0;text-align:right;font-variant-numeric:tabular-nums}
 .list{display:grid;gap:8px}.item{display:grid;grid-template-columns:64px 1fr;gap:12px;text-align:left;padding:8px;border-radius:10px;border:1px solid transparent;background:none;cursor:pointer;width:100%}
@@ -49,8 +50,9 @@ input[type=text]{background:var(--s2);border:1px solid var(--line);border-radius
 <header><div><h1>HealthVision AI</h1><p>Araştırma amaçlı ön değerlendirme; tanı değildir.</p></div><div class="svc" id="svc"></div></header>
 <main>
 <div class="col">
-  <section class="card"><h2>Tarama</h2><div id="live"><span>Tarama kapalı</span><img id="im" alt="Canlı görüntü" hidden><div id="box"><b></b></div></div>
-    <dl id="stats"></dl><div class="row" style="margin-top:12px"><button class="btn p" id="relay">GlassBridge yayınını tara</button><button class="btn" id="stop">Durdur</button></div></section>
+  <section class="card"><h2>Tarama</h2><div id="live"><span>Tarama kapalı</span><img id="im" alt="Canlı görüntü" hidden><div id="box"><b></b></div><canvas id="ov"></canvas></div>
+    <dl id="stats"></dl><div class="row" style="margin-top:12px"><button class="btn p" id="visit">Vizit</button><button class="btn" id="relay">GlassBridge yayınını tara</button><button class="btn" id="stop">Durdur</button></div></section>
+  <section class="card" id="vcard" hidden><h2>Vizit</h2><div class="grid" id="vit"></div><small style="color:var(--mute)">Nabız dalgası (ölçülen sinyal)</small><canvas id="w1"></canvas><small style="color:var(--mute)">Solunum dalgası (ölçülen sinyal)</small><canvas id="w2"></canvas><div id="vmon"></div><p class="note">Araştırma prototipi. Klinik doğrulaması yapılmadı, hasta monitörünün yerine geçmez. İz numarası hasta kimliği değildir. Görüntü kaydedilmez.</p></section>
   <section class="card"><h2>Dosyadan analiz</h2><div class="row"><select class="btn" id="kind"><option value="auto">Otomatik algıla</option><option value="ecg">EKG</option><option value="lab">Tahlil</option></select>
     <label class="btn">Görüntü seç<input type="file" id="file" accept="image/jpeg,image/png" hidden></label></div></section>
   <section class="card"><h2>iPhone eşleştir</h2><div id="qr"><button class="btn" id="pair">QR kodu göster</button></div></section>
@@ -71,13 +73,13 @@ const FL={in_range:"Aralıkta",high:"Yüksek",low:"Düşük",needs_review:"Doğr
 const ST={searching:"Belge aranıyor",stabilizing:"Sabitleniyor",low_quality:"Kalite yetersiz",capturing:"Fotoğraf çekiliyor",analyzing:"Analiz ediliyor",done:"Bu belge kayıtlı"},CL={ecg:"EKG",lab:"Tahlil",document:"Belge"};
 let cur=null,ws,conv=null;
 const log=t=>{const d=document.createElement("div");d.textContent=new Date().toLocaleTimeString("tr-TR")+"  "+t;$("#log").prepend(d);while($("#log").children.length>60)$("#log").lastChild.remove()};
-function state(s){$("#svc").innerHTML=Object.entries(NAMES).map(([k,n])=>`<span class="${s.services[k]?"on":""}">${n}</span>`).join("");if(!s.session){const im=$("#im");im.hidden=true;im.removeAttribute("src");delete im.dataset.on;$("#live span").hidden=false;$("#box").style.display="none"}}
+function state(s){if(s.services&&s.version)setMode(s);$("#svc").innerHTML=Object.entries(NAMES).map(([k,n])=>`<span class="${s.services[k]?"on":""}">${n}</span>`).join("");if(!s.session){const im=$("#im");im.hidden=true;im.removeAttribute("src");delete im.dataset.on;$("#live span").hidden=false;$("#box").style.display="none"}}
 // Onizleme tek bir MJPEG baglantisidir: kareler geldigi anda cizilir, her algilama mesajinda yeniden istek acilmaz
-function live(m){const im=$("#im");im.hidden=false;$("#live span").hidden=true;if(!im.dataset.on){im.dataset.on=1;im.onerror=()=>{delete im.dataset.on};im.src="/api/live.mjpg?"+Date.now()}const b=$("#box");
+function live(m){if(mode=="visit")return;const im=$("#im");im.hidden=false;$("#live span").hidden=true;if(!im.dataset.on){im.dataset.on=1;im.onerror=()=>{delete im.dataset.on};im.src="/api/live.mjpg?"+Date.now()}const b=$("#box");
  if(m.box){const[x1,y1,x2,y2]=m.box;Object.assign(b.style,{display:"block",left:x1*100+"%",top:y1*100+"%",width:(x2-x1)*100+"%",height:(y2-y1)*100+"%"});b.firstChild.textContent=CL[m.cls]+" %"+Math.round(m.conf*100)}else b.style.display="none";
  $("#stats").innerHTML=[["Durum",(ST[m.state]||m.state)+(m.probe?" (yoklama)":m.hint=="glare"?" · parlak ekran görülüyor":m.hint=="weak"?" · zayıf EKG izi":"")],["Kalite",m.quality?Math.round(m.quality.score*100)+" / 100":"-"],["Gelen / işlenen",`${m.fps.in} / ${m.fps.ai} kare/sn`],["Algılama",m.latency.detect+" ms"],["Kare gecikmesi",m.latency.frame_age+" ms"]].map(([a,b])=>`<dt>${a}</dt><dd>${b}</dd>`).join("")}
 function connect(){ws=new WebSocket(`ws://${location.host}/ws/mobile`);ws.onmessage=e=>{const m=JSON.parse(e.data);
- if(m.type=="hv_state")state(m);else if(m.type=="hv_live")live(m);else if(m.type=="hv_speak")log("🔊 "+m.text);
+ if(m.type=="hv_state")state(m);else if(m.type=="hv_live")live(m);else if(m.type=="hv_visit")visit(m);else if(m.type=="hv_speak")log("🔊 "+m.text);
  else if(m.type=="hv_record"){list();if(!m.update||cur==m.record.id)show(m.record.id)}else if(m.type=="hv_deleted"){list()}
  else if(m.type=="hv_event"){const t={detected:"Belge algılandı",captured:"Görüntü alındı",analyzing:"Analiz başladı",duplicate:"Aynı belge, yeni kayıt açılmadı",low_quality:"Görüntü kalitesi yetersiz",too_far:m.silent?"":"Çok uzak",probe:m.hint=="glare"?"Parlak ekran: fotoğrafla yoklanıyor":"Zayıf EKG izi: fotoğrafla yoklanıyor",probe_empty:m.failed?"Yoklama fotoğrafı alınamadı":"Yoklama: fotoğrafta belge yok",probe_known:"Yoklama: aynı belge, yeni kayıt yok",error:m.text}[m.event]??m.event;if(t)log(t)}
  else if(m.type=="hv_answer")answer(m)};ws.onclose=()=>{state({services:{}});setTimeout(connect,1500)}}
@@ -104,6 +106,28 @@ $("#relay").onclick=()=>api("/session/start?source=relay",{method:"POST"}).then(
 $("#file").onchange=async e=>{const f=e.target.files[0];if(!f)return;try{await api("/upload?kind="+$("#kind").value,{method:"POST",body:f})}catch(x){log(x.message)}e.target.value=""};
 async function pair(h){const p=await api("/pairing"+(h?"?host="+h:""));$("#qr").innerHTML=p.svg+`<p style="margin:8px 0;color:var(--mute);font-size:13px">iPhone kamerasıyla okutun. Kod 10 dakika geçerli.</p><div class="row">${p.hosts.map(x=>`<button class="btn" data-h="${x}" ${x==p.host?'style="border-color:var(--accent)"':""}>${x}</button>`).join("")}</div>`;const q=$("#qr svg");if(q&&!q.getAttribute("viewBox"))q.setAttribute("viewBox","0 0 "+parseFloat(q.getAttribute("width"))+" "+parseFloat(q.getAttribute("height")))}
 $("#qr").onclick=e=>{if(e.target.id=="pair")pair();else if(e.target.dataset.h)pair(e.target.dataset.h)};
+// ---- Vizit: nabiz olcumu. Gecerli / on tahmin / monitorden okunan / yetersiz ayri renk ve ayri yazi ile gosterilir
+const WHY={kisa:"Sinyal toplanıyor",kesintili:"Görüntü kesik kesik",hareket:"Hareket fazla",adim:"Adım ritmiyle çakışıyor",zayif_sinyal:"Sinyal zayıf",sure:"Ölçüm sürüyor",uyumsuz:"Yöntemler uyuşmuyor",model_uyumsuz:"Model doğrulamadı",yuz_yok:"Yüz görünmüyor",uzak:"Yüz çok uzak",isik:"Işık yetersiz",govde_yok:"Gövde görünmüyor",az_dongu:"Yeterli nefes görülmedi"};
+const VN={hr:["Kalp hızı","/dk"],spo2:["SpO2","%"],rr:["Solunum","/dk"],sys:["Sistolik","mmHg"],dia:["Diyastolik","mmHg"],map:["Ortalama basınç","mmHg"],temp:["Sıcaklık","°C"],etco2:["EtCO2","mmHg"]};
+const VC={valid:"#4CD08A",preliminary:"#F2C14E",none:"#7C8A95",mon:"#74C5FF"};let mode="ecg",hwv=null;
+const num=v=>String(Math.round(v*10)/10).replace(".",",");
+function setMode(s){mode=s.mode||"ecg";hwv=s.hardware;const on=mode=="visit"&&!!s.session;$("#visit").textContent=on?"Viziti bitir":"Vizit";$("#visit").classList.toggle("p",!on);$("#visit").dataset.on=on?1:"";$("#vcard").hidden=!on;$("#relay").disabled=on;if(!on){const c=$("#ov");c.getContext("2d").clearRect(0,0,c.width,c.height)}}
+function startImg(){const im=$("#im");im.hidden=false;$("#live span").hidden=true;if(!im.dataset.on){im.dataset.on=1;im.onerror=()=>{delete im.dataset.on};im.src="/api/live.mjpg?"+Date.now()}}
+function reading(n,u,e){const v=e.value!=null?Math.round(e.value):null,l=v==null?"none":e.level,t=l=="valid"?"Geçerli kamera tahmini":l=="preliminary"?"Ön tahmin, kesin değil":"Yetersiz";
+ return `<div style="border-left:3px solid ${VC[l]}"><small>${n}</small><b style="color:${VC[l]}">${v==null?"—":(l=="preliminary"?"~":"")+v} <small>${u}</small></b><small>${t}${e.reason?" · "+(WHY[e.reason]||e.reason):""}</small><br><small>Kalite %${Math.round(e.quality*100)} · güven %${Math.round(e.confidence*100)}${l!="valid"&&e.last_valid!=null?` · son geçerli ${Math.round(e.last_valid)} (${Math.round(e.age_s)} sn önce)`:""}</small></div>`}
+function wave(id,w,c){const k=$(id),x=k.getContext("2d");k.width=k.clientWidth*devicePixelRatio;k.height=44*devicePixelRatio;if(!w||!w.length)return;x.strokeStyle=c;x.lineWidth=1.6*devicePixelRatio;x.beginPath();w.forEach((v,i)=>x[i?"lineTo":"moveTo"](i/(w.length-1)*k.width,k.height*(.5-.4*Math.max(-1.2,Math.min(1.2,v)))));x.stroke()}
+function visit(m){if(mode!="visit")return;startImg();$("#box").style.display="none";const c=$("#ov"),im=$("#im"),W=c.width=im.clientWidth*devicePixelRatio,H=c.height=im.clientHeight*devicePixelRatio,x=c.getContext("2d"),d=devicePixelRatio;
+ const box=(b,col,w,dash)=>{x.strokeStyle=col;x.lineWidth=w*d;x.setLineDash(dash?[6*d,4*d]:[]);x.strokeRect(b[0]*W,b[1]*H,(b[2]-b[0])*W,(b[3]-b[1])*H);x.setLineDash([])};
+ const tag=(t,px,py,col)=>{x.font=600+" "+12*d+"px Segoe UI";const w=x.measureText(t).width+10*d;x.fillStyle=col;x.fillRect(px,Math.max(0,py-18*d),w,18*d);x.fillStyle="#06121C";x.fillText(t,px+5*d,Math.max(13*d,py-5*d))};
+ for(const p of m.people){const l=p.hr.value!=null?p.hr.level:"none",col=VC[l];box(p.box,p.focus?col:"#7C8A95",p.focus?2.5:1.2);if(p.face)box(p.face,"#E8EEF2",1.2);for(const t of p.torso)box(t,"#B48CFF",1.2,1);
+  for(const s of p.skin){x.fillStyle="rgba(76,208,138,.22)";x.beginPath();s.forEach((q,i)=>x[i?"lineTo":"moveTo"](q[0]*W,q[1]*H));x.fill()}x.fillStyle="#E8EEF2";for(const q of p.landmarks)x.fillRect(q[0]*W-d*.8,q[1]*H-d*.8,1.6*d,1.6*d);
+  tag(`İz ${p.id}`+(p.hr.value!=null?` · ${l=="preliminary"?"~":""}${Math.round(p.hr.value)}/dk`:""),p.box[0]*W,p.box[1]*H,p.focus?col:"#7C8A95")}
+ for(const s of m.screens)box(s.box,VC.mon,1.4,1);for(const o of m.monitors)if(o.box){box(o.box,VC.mon,2.5);tag("Hasta monitörü",o.box[0]*W,o.box[1]*H,VC.mon)}
+ const f=m.people.find(p=>p.focus);$("#vit").innerHTML=f?reading("Nabız (kamera)","/dk",f.hr)+reading("Solunum (kamera)","/dk",f.rr):'<div><small>Kamera</small><b>—</b><small>Görüntüde kişi yok</small></div>';
+ wave("#w1",f?.hr.wave,VC[f?.hr.level]);wave("#w2",f?.rr.wave,VC[f?.rr.level]);
+ $("#vmon").innerHTML=m.monitors.map(o=>`<h3 style="font-size:13.5px;color:${VC.mon};margin:12px 0 0">Monitörden okunan · hastaya atanmadı</h3><div class="grid">${Object.entries(o.values).map(([k,v])=>`<div style="border-left:3px solid ${v.confirmed?VC.mon:VC.none}"><small>${VN[k][0]}</small><b>${num(v.value)} <small>${VN[k][1]}</small></b><small>${v.confirmed?v.age_s+" sn önce":"doğrulanıyor"}</small></div>`).join("")}</div>`).join("");
+ const i=m.infer_ms,g=hwv;$("#stats").innerHTML=[["Durum","Vizit · EKG taraması kapalı"],["İşlenen",m.fps+" kare/sn"],["Kare işleme",(i.total??"-")+" ms"],["Görüntü yaşı",(m.age_ms??"-")+" ms"],["Monitör okuma",i.ocr?i.ocr+" ms":"-"],["Sinir ağları",m.device?m.device.toUpperCase():"yükleniyor"],["GPU",g?`%${g.util_pct??"-"} · ${g.vram_free_mb??"-"} MB boş`:"-"],["Modeller",m.models.join(", ")]].map(([a,b])=>`<dt>${a}</dt><dd>${esc(b)}</dd>`).join("")}
+$("#visit").onclick=async()=>{const on=!$("#visit").dataset.on;try{await api("/visit/"+(on?"start":"stop"),{method:"POST"});log(on?"Vizit başladı, EKG taraması durdu":"Vizit bitti, EKG taraması açık")}catch(e){log(e.message)}};
 api("/status").then(state);list();connect();
 </script>
 </body>

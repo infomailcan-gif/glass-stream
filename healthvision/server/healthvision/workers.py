@@ -120,6 +120,15 @@ class OcrService:
         cv2.putText(im, "25 mm/s 10 mm/mV", (12, 62), cv2.FONT_HERSHEY_SIMPLEX, 1.2, (0, 0, 0), 2)
         self.eng.read(im)
 
+    def monitor(self, data: bytes) -> dict:
+        """Vizit: ekran kirpintisindan etiketli yasamsal degerler (visit/monitor.py). Goruntu saklanmaz."""
+        from .visit.monitor import parse
+
+        img = decode(data)
+        k = 1280 / max(img.shape[:2])  # hiz: monitor rakamlari buyuktur
+        img = cv2.resize(img, None, fx=k, fy=k, interpolation=cv2.INTER_AREA) if k < 1 else img
+        return parse(self.eng.read(img), img)
+
     def _upright(self, img: np.ndarray, allow_rotate: bool = True) -> tuple[np.ndarray, list, int]:
         """Sayfayi dik konuma getir. Dikey kutular cogunluktaysa 90/270, guven dusukse 180 denenir."""
         words = self.eng.read(img)

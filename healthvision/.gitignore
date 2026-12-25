@@ -24,3 +24,6 @@ ios/build/
 ios/Payload/
 ios/*.ipa
 ios/*.xcodeproj/
+
+# Vizit modunun yalitilmis paketleri (MediaPipe)
+.vizit-packages/

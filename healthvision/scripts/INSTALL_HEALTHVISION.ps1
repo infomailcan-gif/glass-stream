@@ -31,8 +31,10 @@ Invoke-Checked $vpy @('-m', 'pip', 'install', '--disable-pip-version-check', 'to
 Invoke-Checked $vpy @('-m', 'pip', 'install', '--disable-pip-version-check', '-r', (Join-Path $Root 'server\requirements.txt'))
 
 Write-Step 'Modeller (SHA-256 doğrulamalı)'
-$names = @('tessdata', 'stt', 'ecg-digitizer', 'ecg-classifier'); if (-not $SkipLlm) { $names += 'llama-cpp', 'llm' }
+$names = @('tessdata', 'stt', 'ecg-digitizer', 'ecg-classifier', 'visit-track', 'visit-rhythmformer', 'visit-bigsmall', 'visit-cliffphys', 'visit-raft'); if (-not $SkipLlm) { $names += 'llama-cpp', 'llm' }
 Invoke-Checked $vpy (@((Join-Path $Root 'server\healthvision\modelstore.py'), 'download') + $names)
+# MediaPipe yalnızca Vizit sürecinin gördüğü ayrı klasöre kurulur; EKG ortamının paketleri değişmez
+Invoke-Checked $vpy @('-m', 'pip', 'install', '--disable-pip-version-check', '--no-deps', '--upgrade', '--target', (Join-Path $Root '.vizit-packages'), 'mediapipe==1.5.0', 'absl-py==2.3.1', 'sounddevice==0.5.3', 'flatbuffers==25.9.23')
 if (-not (Test-Path (Join-Path $Root 'models\doc-detector\model.onnx'))) {
   Write-Warning 'Belge algılayıcı (models\doc-detector) yok. Bu model indirilmez, yerelde eğitilir: healthvision\docs\KURULUM.md, "Algılayıcıyı eğitme".'
 }

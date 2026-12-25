@@ -110,3 +110,7 @@ iPhone'da AVSpeechSynthesizer (kurulu en iyi Türkçe ses). Panelde Windows'un "
 | ECG-Image-Database (PhysioNet/Kaggle) | CC BY-ND 4.0 | Gerçek fotoğraf testi. Görüntüler yalnızca yereldedir, dağıtılmaz |
 | COCO val2017 | Flickr koşulları | Arka plan ve negatif örnek |
 | Sentetik tahlil raporları | Bu proje | Tahlil OCR testi; adlar rastgeledir |
+
+## Vizit modu modelleri
+
+YOLO26n (COCO), MediaPipe Face / Pose Landmarker, RhythmFormer, BigSmall, CliffPhys30 ve RAFT-Small. Lisanslar, seçim gerekçeleri ve ölçülmemiş noktalar: [VIZIT.md](VIZIT.md).

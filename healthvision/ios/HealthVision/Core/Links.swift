@@ -149,9 +149,11 @@ final class FrameLink: PinnedSocket, @unchecked Sendable {
     seq += 1
     sent += 1
     let n = seq
-    pingAt[n] = Date()
+    let now = Date()
+    pingAt[n] = now
     lock.unlock()
-    t.send(.string("{\"type\":\"seq\",\"n\":\(n)}")) { _ in }
+    // "t": karenin telefondaki zamani (ms). Vizit'te nabiz bu zamana gore hesaplanir; ag oynakligi olcumu bozmaz
+    t.send(.string("{\"type\":\"seq\",\"n\":\(n),\"t\":\(Int64(now.timeIntervalSince1970 * 1000))}")) { _ in }
     t.send(.data(jpeg)) { _ in }
   }
 

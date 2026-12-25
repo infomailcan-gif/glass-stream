@@ -27,7 +27,7 @@ targets:
         PRODUCT_NAME: HealthVision
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         MARKETING_VERSION: "0.1.0"
-        CURRENT_PROJECT_VERSION: "4"  # sunucunun kara kutusunda hangi derlemenin kurulu oldugu bununla gorunur
+        CURRENT_PROJECT_VERSION: "5"  # sunucunun kara kutusunda hangi derlemenin kurulu oldugu bununla gorunur
         SWIFT_VERSION: "5.0"
         TARGETED_DEVICE_FAMILY: "1"
         META_APP_ID: "0"

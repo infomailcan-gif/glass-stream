@@ -88,7 +88,7 @@ struct DashboardView: View {
         HStack(alignment: .top) {
           VStack(alignment: .leading, spacing: 4) {
             Text(app.scanning ? "Tarama açık" : "Tarama kapalı").font(.title3.weight(.semibold))
-            Text(app.scanning ? (app.phase ?? app.live.title) : "Başlattıktan sonra belgeye bakmanız yeterli.").font(.subheadline).foregroundStyle(HV.mute)
+            Text(app.scanning ? (app.visiting ? "Vizit: nabız ölçülüyor, EKG taraması kapalı" : app.phase ?? app.live.title) : "Başlattıktan sonra belgeye bakmanız yeterli.").font(.subheadline).foregroundStyle(HV.mute)
           }
           Spacer()
           if let t = app.scanStarted { Text(t, style: .timer).font(.subheadline.monospacedDigit()).foregroundStyle(HV.mute) }
@@ -98,6 +98,8 @@ struct DashboardView: View {
           if app.scanning { app.stopScan() } else { app.startScan(); if app.scanning { tab = .scan } }
         }
         .buttonStyle(PrimaryButton(tint: app.scanning ? HV.text : HV.accent))
+        Button(app.visiting ? "Viziti bitir, EKG taramasına dön" : "Vizit") { app.toggleVisit(); if app.scanning { tab = .scan } }
+          .buttonStyle(QuietButton(tint: HV.green))
       }
       Card(title: "Bağlantılar") {
         StatusRow(name: "Meta gözlük", value: glassText, on: app.glass.connected)
@@ -151,7 +153,9 @@ struct LiveFrame: View {
           let h = p.size.height * k
           Image(uiImage: p).resizable().frame(width: w, height: h)
             .overlay(alignment: .topLeading) {
-              if let b = app.live.box, b.count == 4 {
+              if app.visiting {
+                if let v = app.visit { VisitOverlay(visit: v).frame(width: w, height: h) }
+              } else if let b = app.live.box, b.count == 4 {
                 RoundedRectangle(cornerRadius: 6).strokeBorder(boxColor, lineWidth: 2.5)
                   .frame(width: max(1, (b[2] - b[0]) * w), height: max(1, (b[3] - b[1]) * h))
                   .offset(x: b[0] * w, y: b[1] * h)
@@ -175,7 +179,8 @@ struct ScanView: View {
     Screen(title: "Canlı Tarama") {
       LiveFrame().frame(height: 430).clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(HV.line))
-      Card {
+      if app.visiting { VisitCard() }
+      if !app.visiting { Card {
         HStack {
           VStack(alignment: .leading, spacing: 3) {
             Text(app.phase ?? app.live.title).font(.headline)
@@ -193,7 +198,7 @@ struct ScanView: View {
         StatusRow(name: "Gözlük yayını", value: app.streamW > 0 ? "\(app.streamW)×\(app.streamH) · \(app.streamFPS) kare/sn" : "—", on: app.streamFPS > 0)
         StatusRow(name: "Gelen / işlenen", value: "\(app.live.fpsIn.tr) / \(app.live.fpsAI.tr) kare/sn", on: app.frameOnline)
         StatusRow(name: "Ses çıkışı", value: app.speaker.enabled ? (app.speaker.canSpeak ? app.audio.outputName : "Kapalı (çıkış: \(app.audio.outputName))") : "Sesli bildirim kapalı", on: app.speaker.canSpeak)
-      }
+      } }
       if let r = app.lastResult {
         Card(title: "Son sonuç") {
           Button { app.opened = r } label: { RecordRow(record: r) }.buttonStyle(.plain)
@@ -205,6 +210,7 @@ struct ScanView: View {
       }
       Button(app.scanning ? "Taramayı durdur" : "Sağlık taramasını başlat") { if app.scanning { app.stopScan() } else { app.startScan() } }
         .buttonStyle(PrimaryButton(tint: app.scanning ? HV.text : HV.accent))
+      Button(app.visiting ? "Viziti bitir, EKG taramasına dön" : "Vizit") { app.toggleVisit() }.buttonStyle(QuietButton(tint: HV.green))
       Text("Kamera yalnızca siz başlattığınızda çalışır. Gözlüğün kayıt ışığı tarama boyunca yanar.").font(.footnote).foregroundStyle(HV.mute).frame(maxWidth: .infinity, alignment: .leading)
     }
   }

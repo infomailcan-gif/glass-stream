@@ -22,6 +22,7 @@ from .pipeline import Pipeline
 from .security import Devices, Vault, ensure_certificate
 from .speech import SpeechToText, TextToSpeech
 from .trace import LiveSummary, Trace
+from .visit.service import VisitService
 from .worker import Worker
 
 
@@ -190,6 +191,9 @@ class Hub:
         self.stt, self.tts, self.llm = SpeechToText(), TextToSpeech(), LlmServer(cfg)
         self.conv = Conversation(self.archive, cfg.llm_url, self.llm.key)
         self.frames = LatestFrame()
+        self.mode = "ecg"  # "ecg": belge / EKG taramasi, "visit": nabiz olcumu. Ikisi AYNI ANDA calismaz
+        self.visit = VisitService(cfg.visit, self.ocr, self.emit, lambda text, tag: self.speak(text, dedupe_s=2, tag=tag),
+                                  lambda: self.emit({"type": "hv_speak_cancel"}), self.trace_log)
         self.engine = CaptureEngine(cfg, self._request_photo, self._on_capture, self._on_capture_event, self.archive.new_id, can_photo=self._can_photo,
                                     busy=lambda: self.pipe.active > 0 or time.time() < self._quiet_until or bool(self._detail))
         self.detector, self.detector_error = None, None
@@ -216,6 +220,9 @@ class Hub:
         self._detail_fails = 0
         self._fail: tuple[str, int, float, str] | None = None  # son okunamayan canli kayit: (id, art arda sayi, zaman, tur)
         self._stop = threading.Event()
+
+    def trace_log(self, ev: str, **kw) -> None:
+        self.trace.log(ev, **kw)
 
     # ------------------------------------------------------------ yasam dongusu
     def start(self) -> None:
@@ -247,7 +254,7 @@ class Hub:
 
     def _warm_once(self, warm: bool = True) -> None:
         for w in (self.ecg, self.ocr):
-            if warm and w.state == "ready" and not w._lock.locked():  # is varken araya girme
+            if warm and self.mode != "visit" and w.state == "ready" and not w._lock.locked():  # is varken ve Vizit'te araya girme
                 try:
                     w.call("warm", timeout=30)
                 except Exception as e:
@@ -275,6 +282,7 @@ class Hub:
         self.llm.stop()
         self.ocr.stop()
         self.ecg.stop()
+        self.visit.shutdown()
         self.trace.log("server_stop")
         self.trace.close()
         self.archive.close()
@@ -285,7 +293,7 @@ class Hub:
         if self.loop is None or self.loop.is_closed():
             return
         text = json.dumps(msg, ensure_ascii=False, default=str)
-        self.loop.call_soon_threadsafe(self._fanout, text, msg.get("type") == "hv_live", only_panel)
+        self.loop.call_soon_threadsafe(self._fanout, text, msg.get("type") in ("hv_live", "hv_visit"), only_panel)
 
     def _fanout(self, text: str, lossy: bool, only_panel: bool) -> None:
         for m in self.mobiles.values():
@@ -300,6 +308,8 @@ class Hub:
     def speak(self, text: str, level: str = "info", dedupe_s: float = 20, tag: str | None = None) -> None:
         """tag: kara kutuya yazilacak ad. Sonuc cumleleri (olcum degeri icerir) gunluge METIN olarak yazilmaz."""
         now = time.time()
+        if self.mode == "visit" and not (tag or "").startswith("visit"):
+            return  # Vizit'te EKG / belge anonslari susar; suren analizin kaydi yine olusur ve listede gorunur
         if now - self._said.get(text, 0) < dedupe_s:
             return
         self._said = {k: t for k, t in self._said.items() if now - t < 300}
@@ -311,28 +321,66 @@ class Hub:
         self.emit({"type": "hv_speak", "id": uuid.uuid4().hex[:10], "text": text, "level": level, "time": now})
 
     # ------------------------------------------------------------ oturum
-    def start_session(self, source: str) -> dict:
+    def start_session(self, source: str, mode: str | None = None) -> dict:
+        """mode verilmezse suren oturumun modu korunur (telefon yeniden baglaninca Vizit kapanmasin); yeni oturum EKG'dir."""
+        mode = mode or (self.mode if self.session else "ecg")
         self.engine.reset()
         self._fail = None
         self.session = {"id": uuid.uuid4().hex[:10], "started": time.time(), "source": source, "captures": 0}
-        self.trace.log("session_start", id=self.session["id"], source=source, version=__version__, ecg=self.ecg.state, ocr=self.ocr.state,
+        self._set_mode(mode)
+        self.trace.log("session_start", id=self.session["id"], source=source, mode=self.mode, version=__version__, ecg=self.ecg.state, ocr=self.ocr.state,
                        detector=self.detector is not None, can_photo=self._can_photo())
         threading.Thread(target=self._warm_once, daemon=True).start()
         self.push_state()
         return self.session
 
+    def _set_mode(self, mode: str) -> None:
+        """EKG taramasi <-> Vizit. Vizit'te belge algilama, fotograf istegi, EKG isinmasi ve EKG anonsu DURUR."""
+        if mode != self.mode:
+            self.trace.log("mode", mode=mode)
+        self.mode = mode
+        if mode == "visit":
+            self._detail.clear()  # bekleyen 12 MP istegi: gelirse yok sayilir
+            self._photo_asked.clear()
+            self._fail, self.last_detection = None, None
+            self.frames.take(0)
+            self.engine.reset()
+            self.visit.start()
+        else:
+            self.visit.stop()
+
+    def set_visit(self, on: bool, source: str = "phone") -> dict:
+        """Vizit butonu. Oturum yoksa baslatir; kapatinca EKG taramasina doner (oturum surer)."""
+        if self.session is None:
+            if on:
+                self.start_session(source, "visit")
+            return {"mode": self.mode, "session": self.session}
+        if (self.mode == "visit") != on:
+            self._set_mode("visit" if on else "ecg")
+            if not on:
+                self.engine.reset()
+                threading.Thread(target=self._warm_once, daemon=True).start()
+        self.push_state()
+        return {"mode": self.mode, "session": self.session}
+
     def stop_session(self) -> None:
         if self.session:
             self.trace.log("session_stop", id=self.session["id"], captures=self.session["captures"], frames=self.frames.received, dropped=self.frames.dropped)
         self.session, self.last_detection, self.last_jpeg, self.preview = None, None, None, None
+        self._set_mode("ecg")
         self.engine.reset()
         self.push_state()
 
-    def on_frame(self, jpeg: bytes, seq: int | None) -> None:
-        self.ingest_times.append(time.time())
+    def on_frame(self, jpeg: bytes, seq: int | None, t_ms: float | None = None) -> None:
+        now = time.time()
+        self.ingest_times.append(now)
         if self.session:  # oturum yoksa kare islenmez ve tutulmaz
             self.preview = ((self.preview[0] + 1) if self.preview else 1, jpeg)
-            self.frames.put(jpeg, seq)
+            if self.mode == "visit":  # kare EKG algilamasina HIC gitmez
+                self.last_jpeg = jpeg
+                self.visit.on_frame(jpeg, now, t_ms)
+            else:
+                self.frames.put(jpeg, seq)
 
     def client_status(self, name: str, d: dict) -> None:
         """Telefonun kendi durumu (ses yolu, gozluk yayini). Degisince kara kutuya yazilir: 'ses neden gelmedi' sorusunun cevabi."""
@@ -351,7 +399,7 @@ class Hub:
     def _detect_loop(self) -> None:
         while not self._stop.is_set():
             v = self.frames.take(0.5)
-            if v is None or self.session is None or self.detector is None:
+            if v is None or self.session is None or self.detector is None or self.mode == "visit":
                 continue
             jpeg, seq, t_in = v
             t0 = time.perf_counter()
@@ -384,6 +432,8 @@ class Hub:
 
     # ------------------------------------------------------------ yakalama geri cagrilari
     def _can_photo(self) -> bool:
+        if self.mode == "visit":
+            return False  # fotograf cekimi gozluk yayinini durdurur: nabiz sinyali kopar
         return any("photo" in m["caps"] for m in list(self.mobiles.values())) and (self.session or {}).get("source") == "phone"
 
     def _request_photo(self, cid: str) -> bool:
@@ -488,6 +538,9 @@ class Hub:
         self.engine.photo_failed(cid)
 
     def photo(self, cid: str, data: bytes) -> bool:
+        if self.mode == "visit":  # Vizit'e gecmeden hemen once istenmis fotograf
+            self.trace.log("photo_ignored", capture=cid)
+            return False
         if cid in self._detail:
             return self._detail_photo(cid, data)
         img = decode(data)
@@ -519,6 +572,8 @@ class Hub:
         return cid
 
     def _on_capture(self, cap: Capture) -> None:
+        if self.mode == "visit":
+            return
         if self.session:
             self.session["captures"] += 1
         self.trace.log("captured", capture=cap.id, cls=cap.cls, source=cap.source, note=cap.meta.get("note"), timing=cap.meta.get("timing"),
@@ -527,6 +582,8 @@ class Hub:
         self.pipe.submit(cap)
 
     def _on_capture_event(self, ev: str, d: dict) -> None:
+        if self.mode == "visit":
+            return
         self.trace.log("event", event=ev, **d)
         self.emit({"type": "hv_event", "event": ev, **d})
         if ev == "detected":
@@ -570,7 +627,7 @@ class Hub:
             self.emit({"type": "hv_record", "record": rec})
             urgent = rec["kind"] == "ecg" and any(f.get("urgent") for f in rec["ecg"].get("findings", []))
             self.speak(explain.say_result(rec, self.cfg.speech_detail), "attention" if urgent else "info", dedupe_s=1, tag=f"result:{rec['kind']}:{rec['status']}")
-            if live and rec["kind"] == "ecg" and rec["status"] == "ok" and rec["ecg"].get("limited"):
+            if live and rec["kind"] == "ecg" and rec["status"] == "ok" and rec["ecg"].get("limited") and self.mode != "visit":
                 self.engine.allow_upgrade(rec["id"])  # yaklasilirsa ayrintili olcum icin yeniden cekilir
                 # ayrintili okuma icin 12 MP fotograf (uygulama destekliyorsa ve EKG yeterince buyukse)
                 self._request_detail(rec, (d.get("signal") or {}).get("native_px_per_mm") or None)
@@ -648,12 +705,13 @@ class Hub:
             "conversation": {"ready": self.llm.health()["warm"], **self.llm.health(), "first_ms": self.conv.last_first_ms, "blocked_sentences": self.conv.blocked},
             "medical_archive": {"ready": True, "records": self.archive.stats()},
             "model_management": {"ready": True, "models": {m["name"]: m["ready"] for m in modelstore.status()}},
+            "visit": self.visit.health(),
             "mobile_api": {"ready": True, "clients": sum(not m["panel"] for m in self.mobiles.values()), "keep_awake": self.awake},
         }
 
     def state(self) -> dict:
         s = self.services()
-        return {"type": "hv_state", "version": __version__, "session": self.session, "sources": self.sources, "relay": self.relay_state,
+        return {"type": "hv_state", "version": __version__, "mode": self.mode, "session": self.session, "sources": self.sources, "relay": self.relay_state,
                 "services": {k: bool(v.get("ready")) for k, v in s.items()}, "latency": {**self.lat, "ecg_ms": self.pipe.last_ms.get("ecg"), "lab_ms": self.pipe.last_ms.get("lab"),
                 "assistant_first_ms": self.conv.last_first_ms}, "speech_detail": self.cfg.speech_detail, "hardware": hardware.gpu_info()}
 

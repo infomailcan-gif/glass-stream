@@ -28,6 +28,9 @@ HF = "https://huggingface.co/{repo}/resolve/main/{file}"
 # Sabitlenen commit'ler (dal basi degisse de ayni kod iner)
 _OED = "345f44e3f94769be6c7eef43d30ec71a887d5fca"  # Open-ECG-Digitizer v1.9.4
 _EF = "04edac702b61c91face519774ddcc0cd712fef23"  # ECGFounder
+_RF = "7c9cea2284cecc50e267abefce711a0eb6d72b6e"  # RhythmFormer
+_BS = "0e6c391c26ed66519340c8b9e85689f827518a42"  # BigSmall
+_CP = "032a1e4fa9f3bafa505ba999b8d3db1173c820ec"  # CliffPhys
 
 # hedef: MODELS/<ad>/...   url: dogrudan adres   hf: (repo, dosya)
 MANIFEST: dict[str, dict] = {
@@ -66,6 +69,40 @@ MANIFEST: dict[str, dict] = {
             *({"url": f"https://raw.githubusercontent.com/PKUDigitalHealth/ECGFounder/{_EF}/{n}", "to": n}
               for n in ("net1d.py", "tasks.txt", "LICENSE")),
         ],
+    },
+    # ---------------------------------------------------------------- Vizit modu (kamera ile nabiz / solunum, hasta takibi)
+    "visit-track": {
+        "task": "Vizit: kisi / ekran algilama, yuz ve govde noktalari", "license": "AGPL-3.0 (YOLO26n), Apache-2.0 (MediaPipe)", "default": True,
+        "files": [
+            {"url": "https://github.com/ultralytics/assets/releases/download/v8.4.0/yolo26n.onnx", "to": "yolo26n.onnx",
+             "sha256": "2e947b787d9e787b93a16772a5f55b1d4d8c4d86f53146149c5d6a642442d6f7"},
+            {"url": "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task", "to": "face_landmarker.task"},
+            {"url": "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task",
+             "to": "pose_landmarker_lite.task"},
+        ],
+    },
+    "visit-rhythmformer": {
+        "task": "Vizit: nabiz dogrulama (RhythmFormer)", "license": "MIT", "default": True,
+        "files": [{"url": f"https://raw.githubusercontent.com/zizheng-guo/RhythmFormer/{_RF}/{p}", "to": p.rsplit("/", 1)[-1]}
+                  for p in ("LICENSE.txt", "neural_methods/model/RhythmFormer.py", "neural_methods/model/base/rrsda.py", "neural_methods/model/base/video_bra.py",
+                            "PreTrainedModels/PURE_cross_RhythmFormer.pth", "PreTrainedModels/UBFC_cross_RhythmFormer.pth",
+                            "PreTrainedModels/MMPD_intra_RhythmFormer.pth")],
+    },
+    "visit-bigsmall": {
+        "task": "Vizit: solunum ve nabiz (BigSmall)", "license": "MIT", "default": True,
+        "files": [{"url": f"https://raw.githubusercontent.com/girishvn/BigSmall/{_BS}/{p}", "to": p.rsplit("/", 1)[-1]}
+                  for p in ("LICENSE", "code/neural_methods/model/BigSmall_models.py", "code/pretrained_models/BP4D_BigSmall_Multitask_Clip3_Split1_Epoch4.pth")],
+    },
+    "visit-cliffphys": {
+        "task": "Vizit: solunum (CliffPhys, optik akis girdili)", "license": "GPL-3.0", "default": True,
+        "files": [{"url": f"https://raw.githubusercontent.com/phuselab/CliffPhys/{_CP}/{p}", "to": t} for p, t in (
+            ("LICENSE", "LICENSE"), ("clifford.py", "clifford.py"), ("methods.py", "methods.py"), ("utils.py", "utils.py"), ("motion/motion.py", "motion.py"),
+            ("weights/CliffPhys30/PT-scamps_XYZ_FT-cohface_XYZ/Best_epoch.pth", "CliffPhys30.pth"))],
+    },
+    "visit-raft": {
+        "task": "Vizit: optik akis (RAFT-Small, torchvision)", "license": "BSD-3-Clause", "default": True,
+        # torchvision dosya adindaki ek, SHA-256'nin ilk 8 hanesidir (01064c6d)
+        "files": [{"url": "https://download.pytorch.org/models/raft_small_C_T_V2-01064c6d.pth", "to": "raft_small_C_T_V2-01064c6d.pth"}],
     },
 }
 
