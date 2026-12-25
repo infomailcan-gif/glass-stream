@@ -303,7 +303,7 @@ class Hub:
                 if img is None:
                     continue
                 t1 = time.perf_counter()
-                dets = self.detector(img)
+                dets = self.detector.scan(img, rotate=True)
                 t2 = time.perf_counter()
                 st = self.engine.on_frame(jpeg, img, dets)
             except Exception as e:  # tek kare hatasi akisi durdurmasin
@@ -333,7 +333,7 @@ class Hub:
         img = decode(data)
         det = None
         if img is not None and self.detector is not None:
-            det = next((d for d in self.detector(img) if d.conf >= 0.35), None)
+            det = next((d for d in self.detector.scan(img) if d.conf >= 0.35), None)
         return self.engine.on_photo(cid, data, img, det)
 
     def upload(self, data: bytes, kind: str) -> str:
@@ -341,7 +341,7 @@ class Hub:
         img = decode(data)
         if img is None:
             raise ValueError("Görüntü dosyası okunamadı")
-        dets = self.detector(img) if self.detector else []
+        dets = self.detector.scan(img) if self.detector else []
         d = dets[0] if dets else None
         if kind in ("ecg", "lab", "document"):
             d = next((x for x in dets if x.cls == kind), None) or Detection(kind, 0.0, (0.0, 0.0, 1.0, 1.0))
