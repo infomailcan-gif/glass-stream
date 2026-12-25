@@ -178,7 +178,9 @@ def say_result(rec: dict, detail: str = "short") -> str:
         assumed = " Kâğıt hızı yirmi beş varsayıldı." if (e.get("calibration") or {}).get("source") == "assumed" else ""
         if e.get("limited"):  # dusuk cozunurluk: yalnizca hiz ve duzen
             reg = "düzenli" if (m.get("rr_cv") or 0) < 0.08 else "hafif değişken" if (m.get("rr_cv") or 0) < 0.15 else "düzensiz"
-            return f"Kalp hızı yaklaşık {m['hr']:.0f}, ritim {reg}.{assumed} Ayrıntılı ölçüm için yaklaşın."
+            # QRS / PR / QT bu cozunurlukte VERILMEZ: tam sayfa EKG'de (3,9 piksel/mm) QRS medyan +45 ms genis olculuyor,
+            # yanlilik duzeltilse bile %19'u 25 ms'den fazla sapiyor (92 ms'lik QRS 176 okundu; eval_qrs_lowres.py).
+            return f"Kalp hızı yaklaşık {m['hr']:.0f}, ritim {reg}.{assumed} QRS ve aralıklar için EKG'yi ekranda büyütüp yaklaşın."
         if detail != "detailed":
             return ("EKG okundu. " + (f"Doğrulanması gereken {_NUM.get(n, n)} bulgu mevcut." if n else "Eşiği geçen bulgu yok; bu, EKG'nin normal olduğu anlamına gelmez.")
                     + assumed + " Ayrıntıları uygulamada inceleyebilirsiniz.")

@@ -189,7 +189,7 @@ def test_low_resolution_gives_only_rate_and_regularity():
     assert m["pr_ms"] is None and m["qrs_ms"] is None and m["qt_ms"] is None and m["axis_deg"] is None
     assert r["reliability"] == "low" and all(f["key"] in ("TACHY", "BRADY", "IRREG") for f in r["findings"])
     said = explain.say_result({"kind": "ecg", "ecg": r}, "detailed")
-    assert "yaklaşık 72" in said and "yaklaşın" in said and "QRS" not in said
+    assert "yaklaşık 72" in said and "büyütüp yaklaşın" in said and "milisaniye" not in said  # QRS degeri okunmaz, nasil alinacagi soylenir
     assert "değerlendirmesi yapılmadı" in str(explain.ecg_explanation(r))
 
 
