@@ -395,7 +395,7 @@ class Hub:
         return ok
 
     # ------------------------------------------------------------ 12 MP ayrinti fotografi
-    def _request_detail(self, rec: dict) -> None:
+    def _request_detail(self, rec: dict, native: float | None = None) -> None:
         """Hizli sonuc (kalp hizi, ritim) soylendi: QRS / QT / aks / ST icin gozlugun 12 MP fotografini iste.
 
         Yayin fotografi 1080x1440 ile sinirli; monitordeki tam sayfa EKG'de bu mm basina 2-3 piksel eder.
@@ -410,6 +410,10 @@ class Hub:
         if (not self.cfg.hires_detail or self._detail or self._detail_fails >= 2 or rec.get("source") != "dat_photo"
                 or not any("hires" in m["caps"] for m in list(self.mobiles.values()))):
             return
+        if native is not None and native < self.cfg.hires_min_px_mm:
+            # EKG cok kucuk: 12 MP de ayrinti esigine cikamaz, yayini 12-17 sn bosuna durdurur (config.hires_min_px_mm)
+            self.trace.log("detail_skip", record=rec["id"], native_px_per_mm=native)
+            return
         did = self.archive.new_id("ecg")
         self._detail[did] = (rec["id"], now, rec.get("box"))
         self.trace.log("detail_request", capture=did, record=rec["id"])
@@ -418,28 +422,59 @@ class Hub:
         self.speak("Ayrıntı için yüksek çözünürlüklü fotoğraf alınıyor.", dedupe_s=5, tag="detail")
 
     def _detail_photo(self, did: str, data: bytes) -> bool:
-        import cv2
-
-        from .imaging import encode_jpeg
+        from .imaging import TURNS, encode_jpeg, relative_turn, turned
 
         old, t0, _ = self._detail.pop(did)
-        img, det = decode(data), None
-        if img is not None and self.detector is not None:
-            # Eski gozluk yazilimi fotografi yan cevrilmis gonderebiliyor: EKG bulunamazsa iki yone cevirip dene
-            for turn in (None, cv2.ROTATE_90_CLOCKWISE, cv2.ROTATE_90_COUNTERCLOCKWISE):
-                view = img if turn is None else cv2.rotate(img, turn)
-                det = next((x for x in self.detector.scan(view) if x.cls == "ecg" and x.conf >= 0.35), None)
-                if det is not None:
-                    if turn is not None:
-                        img, data = view, encode_jpeg(view, 92)
-                    break
-        self.trace.log("detail_photo", capture=did, record=old, ok=img is not None, kb=len(data) // 1024, wait_ms=int((time.time() - t0) * 1000),
-                       size=None if img is None else f"{img.shape[1]}x{img.shape[0]}", det=None if det is None else [det.cls, round(det.conf, 2)])
+        wait_ms = int((time.time() - t0) * 1000)
+        img, det, turn, how, box = decode(data), None, None, None, None
+        raw_kb, raw_size = len(data) // 1024, None if img is None else f"{img.shape[1]}x{img.shape[0]}"
+        if img is not None:
+            # Tani icin ham fotograf hizli kaydin yaninda SIFRELI saklanir (kayit silinince o da silinir): 12 MP okuma
+            # basarisiz olursa yeni kayit atiliyor ve neyin geldigi gorulemiyordu.
+            try:
+                self.archive.put_file(old, "detail.jpg", data)
+            except OSError:
+                pass
+            # Gozluk 12 MP fotografi algilayicinin ham yonunde (yan) gonderiyor; yan EKG'yi algilayici yine buluyor ama
+            # sayisallastirici okuyamiyor (2026-12-25: 4 denemenin 4'u). Yon once az onceki dik yayin fotografindan,
+            # o olmazsa dort yonde algilayicidan (yatay kutu + guven) secilir.
+            ref = self.archive.get_file(old, "original.jpg")
+            ref = decode(ref) if ref else None
+            turn, n = relative_turn(img, ref) if ref is not None else (None, 0)
+            how = f"eslesme:{n}" if n else "algilayici"
+            best = None
+            if self.detector is not None:
+                for t in ([turn] if n else TURNS):
+                    v = turned(img, t)
+                    d = next((x for x in self.detector.scan(v) if x.cls == "ecg" and x.conf >= 0.35), None)
+                    if d is None:
+                        continue
+                    wide = (d.box[2] - d.box[0]) * v.shape[1] >= 1.2 * (d.box[3] - d.box[1]) * v.shape[0]  # EKG sayfasi yataydir
+                    if best is None or d.conf * (1.0 if wide else 0.5) > best[0]:
+                        best = (d.conf * (1.0 if wide else 0.5), t, d)
+            if best is not None:
+                turn, det = best[1], best[2]
+            elif not n:
+                turn = None
+            img = turned(img, turn)
+            if det is not None:
+                # Yalnizca EKG ve cevresi (%20 pay) saklanir ve okunur: 12 MP'nin tamami 3-4 MB, her adimda yeniden cozuluyor
+                h, w = img.shape[:2]
+                bw, bh = det.box[2] - det.box[0], det.box[3] - det.box[1]
+                x1, y1 = max(0.0, det.box[0] - 0.2 * bw), max(0.0, det.box[1] - 0.2 * bh)
+                x2, y2 = min(1.0, det.box[2] + 0.2 * bw), min(1.0, det.box[3] + 0.2 * bh)
+                img = img[int(y1 * h):max(int(y2 * h), int(y1 * h) + 1), int(x1 * w):max(int(x2 * w), int(x1 * w) + 1)]
+                box = ((det.box[0] - x1) / (x2 - x1), (det.box[1] - y1) / (y2 - y1), (det.box[2] - x1) / (x2 - x1), (det.box[3] - y1) / (y2 - y1))
+            if turn is not None or det is not None:
+                data = encode_jpeg(img, 92)
+        self.trace.log("detail_photo", capture=did, record=old, ok=img is not None, kb=raw_kb, wait_ms=wait_ms, size=raw_size,
+                       det=None if det is None else [det.cls, round(det.conf, 2)], turn=None if img is None else 90 * TURNS.index(turn), how=how,
+                       crop=None if img is None else f"{img.shape[1]}x{img.shape[0]}")
         if img is None:
             self._detail_fails += 1
             return False
         self._detail_fails = 0
-        cap = Capture(did, "ecg", det.conf if det else 0.5, det.box if det else None, data, "dat_photo_hires", time.time(), None,
+        cap = Capture(did, "ecg", det.conf if det else 0.5, box, data, "dat_photo_hires", time.time(), None,
                       {"note": "ayrinti_12mp", "recheck": old, "timing": {"stabilize_ms": 0, "photo_ms": int((time.time() - t0) * 1000)}})
         self.emit({"type": "hv_event", "event": "captured", "capture": did, "cls": "ecg", "source": cap.source, "quality": None})
         return self.pipe.submit(cap)
@@ -537,7 +572,8 @@ class Hub:
             self.speak(explain.say_result(rec, self.cfg.speech_detail), "attention" if urgent else "info", dedupe_s=1, tag=f"result:{rec['kind']}:{rec['status']}")
             if live and rec["kind"] == "ecg" and rec["status"] == "ok" and rec["ecg"].get("limited"):
                 self.engine.allow_upgrade(rec["id"])  # yaklasilirsa ayrintili olcum icin yeniden cekilir
-                self._request_detail(rec)  # ayrintili okuma icin 12 MP fotograf (uygulama destekliyorsa)
+                # ayrintili okuma icin 12 MP fotograf (uygulama destekliyorsa ve EKG yeterince buyukse)
+                self._request_detail(rec, (d.get("signal") or {}).get("native_px_per_mm") or None)
         else:
             self.trace.log("pipeline", event=ev, **{k: v for k, v in d.items() if k in ("capture", "cls", "detail", "record")})
             self.emit({"type": "hv_event", "event": ev, **d})

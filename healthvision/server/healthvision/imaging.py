@@ -30,6 +30,49 @@ def crop(img: np.ndarray, box: Box, pad: float = 0.0) -> np.ndarray:
     return img[y1:max(y2, y1 + 1), x1:max(x2, x1 + 1)]
 
 
+# ---------------------------------------------------------------- yon
+TURNS = (None, cv2.ROTATE_90_CLOCKWISE, cv2.ROTATE_180, cv2.ROTATE_90_COUNTERCLOCKWISE)  # 0 / 90 / 180 / 270 derece (saat yonu)
+
+
+def turned(img: np.ndarray, turn: int | None) -> np.ndarray:
+    return img if turn is None else cv2.rotate(img, turn)
+
+
+def relative_turn(img: np.ndarray, ref: np.ndarray, min_points: int = 12) -> tuple[int | None, int]:
+    """`img`i, ayni sahnenin DIK cekilmis `ref` fotografiyla ayni yone getiren donus. Doner: (TURNS ogesi, dayanak nokta sayisi).
+
+    Nokta sayisi 0 ise karar verilemedi (ortak ayrinti az). Gozlugun 12 MP fotografi algilayicinin ham yonunde
+    (yan) gelebiliyor; yan duran EKG'yi algilayici yine "EKG" diye isaretliyor ama sayisallastirici okuyamiyor
+    (gercek oturum 2026-12-25: 4 fotografin 4'u). Yon, az once cekilen dik yayin fotografindan bulunur:
+    ORB noktalari eslestirilir, benzerlik donusumunun acisi 90'in katina yuvarlanir. Gorus acisi ya da bas
+    konumu biraz farkli olsa da calisir (olcek ve kayma donusumun icinde).
+    """
+    orb = cv2.ORB_create(1500, fastThreshold=8)
+
+    def feats(a: np.ndarray):
+        k = 1000 / max(a.shape[:2])
+        g = cv2.cvtColor(cv2.resize(a, None, fx=k, fy=k, interpolation=cv2.INTER_AREA) if k < 1 else a, cv2.COLOR_BGR2GRAY)
+        return orb.detectAndCompute(cv2.createCLAHE(2.0, (8, 8)).apply(g), None)
+
+    (ka, da), (kb, db) = feats(img), feats(ref)
+    if da is None or db is None or len(ka) < min_points or len(kb) < min_points:
+        return None, 0
+    pairs = cv2.BFMatcher(cv2.NORM_HAMMING).knnMatch(da, db, k=2)
+    good = [m[0] for m in pairs if len(m) == 2 and m[0].distance < 0.78 * m[1].distance]
+    if len(good) < min_points:
+        return None, 0
+    M, mask = cv2.estimateAffinePartial2D(np.float32([ka[m.queryIdx].pt for m in good]), np.float32([kb[m.trainIdx].pt for m in good]),
+                                          method=cv2.RANSAC, ransacReprojThreshold=5.0)
+    n = int(mask.sum()) if M is not None and mask is not None else 0
+    if n < min_points:
+        return None, 0
+    ang = float(np.degrees(np.arctan2(M[1, 0], M[0, 0])))  # goruntu ekseninde (y asagi) arti aci = saat yonu
+    q = round(ang / 90)
+    if abs(ang - 90 * q) > 20:  # 90'in katina yakin degil: eslesme guvenilmez
+        return None, 0
+    return TURNS[q % 4], n
+
+
 # ---------------------------------------------------------------- kalite
 @dataclass
 class Quality:

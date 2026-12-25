@@ -878,6 +878,98 @@ def test_unreadable_glasses_photo_gets_a_second_look_with_enhancement(archive):
     assert run("upload", 1)["status"] == "insufficient" and attempts == [0]  # yukleme: olculmus yol degismez
 
 
+def scene(seed=4, w=600, h=800):
+    """Dik sahne: ustte "EKG" (yatay yazili bolge), cevresinde simetrik olmayan ayrinti."""
+    rng, im = np.random.default_rng(seed), np.full((h, w, 3), 60, np.uint8)
+    im[120:420, 40:560] = 235
+    for y in range(150, 410, 30):
+        cv2.putText(im, " ".join(str(rng.integers(100, 99999)) for _ in range(6)), (50, y), 0, 0.7, (20, 20, 20), 2)
+    for _ in range(25):
+        x, y = int(rng.integers(20, w - 80)), int(rng.integers(460, h - 40))
+        cv2.rectangle(im, (x, y), (x + int(rng.integers(15, 70)), y + int(rng.integers(10, 35))), [int(v) for v in rng.integers(90, 255, 3)], -1)
+    return im
+
+
+@pytest.mark.parametrize("undo,turn", [(None, 0), (cv2.ROTATE_90_COUNTERCLOCKWISE, 90), (cv2.ROTATE_180, 180), (cv2.ROTATE_90_CLOCKWISE, 270)])
+def test_sideways_photo_orientation_is_found_from_the_upright_photo(undo, turn):
+    """12 MP fotograf yan / ters gelebilir: yon, ayni sahnenin dik yayin fotografindan bulunur."""
+    from healthvision.imaging import TURNS, relative_turn, turned
+
+    ref = scene()
+    big = cv2.resize(ref, None, fx=2.6, fy=2.6, interpolation=cv2.INTER_CUBIC)[60:, 40:]  # daha buyuk, biraz kaymis
+    big = cv2.convertScaleAbs(big, alpha=1.25, beta=20)  # farkli pozlama
+    shot = big if undo is None else cv2.rotate(big, undo)
+    t, n = relative_turn(shot, ref)
+    assert n >= 12 and 90 * TURNS.index(t) == turn
+    fixed = turned(shot, t)
+    assert fixed.shape == big.shape and np.abs(fixed.astype(int) - big.astype(int)).mean() < 1
+    assert relative_turn(page(7, 800, 600), ref) == (None, 0)  # baska sahne: karar verilmez
+
+
+def test_sideways_12mp_photo_is_turned_cropped_and_kept_for_diagnosis(archive):
+    """Yan gelen 12 MP fotograf dik cevrilir, EKG ve cevresi kesilip analize verilir; ham dosya sifreli saklanir."""
+    from types import SimpleNamespace
+
+    from healthvision.hub import Hub
+    from healthvision.imaging import decode, encode_jpeg
+
+    ref = scene()
+    archive.put_file("ecg-old", "original.jpg", encode_jpeg(ref))
+    side = cv2.rotate(cv2.resize(ref, None, fx=2.5, fy=2.5, interpolation=cv2.INTER_CUBIC), cv2.ROTATE_90_COUNTERCLOCKWISE)
+    seen, logs, sent = [], [], []
+
+    class Det:  # algilayici yan duran EKG'yi de "EKG" diye isaretler (gercekte oldugu gibi), kutusu yanlistir
+        def scan(self, img, conf=0.25, rotate=False):
+            seen.append(img.shape[:2])
+            return [Detection("ecg", 0.92, (40 / 600, 120 / 800, 560 / 600, 420 / 800) if img.shape[0] > img.shape[1] else (0.3, 0.3, 0.6, 0.7))]
+
+    def hub(detector):
+        return SimpleNamespace(_detail={"ecg-new": ("ecg-old", 0.0, None)}, _detail_fails=1, archive=archive, detector=detector,
+                               trace=SimpleNamespace(log=lambda ev, **k: logs.append((ev, k))), emit=lambda m: None,
+                               pipe=SimpleNamespace(submit=lambda cap: sent.append(cap) or True))
+
+    raw = encode_jpeg(side)
+    h = hub(Det())
+    assert Hub._detail_photo(h, "ecg-new", raw) and h._detail_fails == 0
+    cap, log = sent[0], logs[0][1]
+    assert log["turn"] == 90 and log["how"].startswith("eslesme") and seen == [(2000, 1500)]  # yalnizca dogru yonde arandi
+    out = decode(cap.data)
+    assert cap.source == "dat_photo_hires" and cap.meta["recheck"] == "ecg-old" and out.shape[1] > out.shape[0]  # yatay EKG kirpintisi
+    assert abs(out.shape[1] - 1500) < 8 and abs(out.shape[0] - 1.4 * 750) < 8  # kutu + %20 pay (yanlarda kadraj siniri)
+    assert all(abs(a - b) < 0.01 for a, b in zip(cap.box, (40 / 600, 0.2 / 1.4, 560 / 600, 1.2 / 1.4)))
+    assert archive.get_file("ecg-old", "detail.jpg") == raw  # ham fotograf, sifreli arsivde
+
+    # Dik fotograf yoksa (eslesme yapilamaz) dort yon denenir; yatay kutu veren yon secilir
+    archive.delete("ecg-old")
+    sent.clear(), logs.clear(), seen.clear()
+    assert Hub._detail_photo(hub(Det()), "ecg-new", raw)
+    assert logs[0][1]["how"] == "algilayici" and len(seen) == 4 and decode(sent[0].data).shape[1] > decode(sent[0].data).shape[0]
+
+
+def test_12mp_photo_is_not_requested_when_it_cannot_reach_detail_resolution():
+    """EKG kadrajda cok kucukse 12 MP de ayrinti esigine cikamaz: yayin bosuna 12-17 sn durdurulmaz."""
+    from types import SimpleNamespace
+
+    from healthvision.hub import Hub
+
+    logs, out, said = [], [], []
+
+    def hub():
+        return SimpleNamespace(cfg=Settings(), _detail={}, _detail_fails=0, mobiles={"a": {"caps": ["photo", "speech", "hires"]}},
+                               archive=SimpleNamespace(new_id=lambda k: "ecg-new"), trace=SimpleNamespace(log=lambda ev, **k: logs.append(ev)),
+                               emit=out.append, speak=lambda *a, **k: said.append(a[0]))
+
+    rec = {"id": "ecg-old", "source": "dat_photo", "box": [0.1, 0.2, 0.9, 0.6]}
+    h = hub()
+    Hub._request_detail(h, rec, 1.59)
+    assert logs == ["detail_skip"] and not out and not said and not h._detail
+    Hub._request_detail(h, rec, 2.96)
+    assert logs[-1] == "detail_request" and out[0]["hires"] and out[0]["id"] == "ecg-new" and len(said) == 1 and "ecg-new" in h._detail
+    h = hub()
+    Hub._request_detail(h, rec)  # cozunurluk bilinmiyorsa eskisi gibi istenir
+    assert "ecg-new" in h._detail
+
+
 def test_archive_is_encrypted_at_rest(archive, tmp_path):
     archive.put_file("lab-1", "original.jpg", b"GIZLI-GORUNTU")
     archive.save({"id": "lab-1", "kind": "lab", "created": 1.0, "status": "ok", "text": "Ayse Yilmaz Glukoz"})

@@ -43,6 +43,10 @@ class Settings(BaseModel):
     # Okuma bozulursa "medium" yapilir; uygulamayi yeniden derlemek gerekmez (istekle birlikte gonderilir).
     hires_quality: str = Field("low", pattern="^(low|medium|high)$")
     hires_resolution: str = Field("full", pattern="^(large|full)$")
+    # 12 MP, yayin fotografinin ~2,7 kati cozunurluk verir (gercek oturum 2026-12-25: 1,59 -> 4,34 ve 2,13 -> 5,61 px/mm).
+    # Hizli okumada cozunurluk bunun altindaysa 12 MP de ayrintili olcum esigine (6 px/mm) cikamaz: yayin 12-17 sn
+    # bosuna durur. O durumda 12 MP istenmez.
+    hires_min_px_mm: float = 2.2
 
     # Konusma modeli
     llm_enabled: bool = True

@@ -230,9 +230,12 @@ class EcgService:
         img, up = upscale_small(img, 1900 if small else 2300)
         if small and attempt == 1:
             img, enhance = local_contrast(unsharp(img, 2.0, 1.0)), "sharpen+contrast"
+        # Sayisallastirici uzun kenari `resample`dan buyuk girdiyi kendisi kucultur (12 MP kirpintisi): olcek o kucuk
+        # goruntude olculur, cekimdeki gercek cozunurluk bu oranla geri carpilir (yoksa 12 MP "dusuk" gorunur)
+        shrink = min(1.0, getattr(self.dz, "resample", 0) / max(img.shape[:2]) or 1.0)
         d = self.dz.run(img)
         release_memory()
-        native = round(d.px_per_mm[0] / up, 2) if d.px_per_mm[0] else 0.0  # cekimdeki gercek cozunurluk
+        native = round(d.px_per_mm[0] / (up * shrink), 2) if d.px_per_mm[0] else 0.0  # cekimdeki gercek cozunurluk
         return {"ms": d.ms, "device": d.device, "layout": d.layout, "aligned": encode_jpeg(d.aligned), "rows": d.rows, "segments": [asdict(s) for s in d.segments],
                 "meta": {"layout": d.layout, "layout_cost": d.layout_cost, "coverage": d.coverage, "issues": d.issues, "px_per_mm": d.px_per_mm,
                          "upscale": round(up, 2), "source_px": src, "native_px_per_mm": native, "saturated": round(glare, 3), "deglared": deglared,
