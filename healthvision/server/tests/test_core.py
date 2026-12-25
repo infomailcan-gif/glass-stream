@@ -200,6 +200,32 @@ def test_low_resolution_gives_only_rate_and_regularity():
     assert "değerlendirmesi yapılmadı" in str(explain.ecg_explanation(r))
 
 
+def test_zoomed_photo_gets_a_detailed_reading_with_known_bias_removed():
+    """12 MP'den kesilen EKG (4,3-6 piksel/mm): ayrintili okuma acik; QRS / QT'den olculen yanlilik dusulur (eval_zoom.py)."""
+    from types import SimpleNamespace
+
+    from healthvision.ecg.pipeline import ZOOM_QRS_BIAS_MS, ZOOM_QT_BIAS_MS, analyze
+
+    x, ran = synth_ecg(72).astype(np.float32), []
+    clf = SimpleNamespace(run=lambda rows, segs: ran.append(1) or {"findings": [], "evaluated": ["AF"], "inputs": ["rhythm"]})
+    a = analyze(_digital(x), ["25 mm/sn 10 mm/mV"], clf, native_px_mm=9.5)
+    z = analyze(_digital(x), ["25 mm/sn 10 mm/mV"], clf, native_px_mm=5.0)
+    assert z["status"] == "ok" and not z["limited"] and z["zoom"] and not a["zoom"] and len(ran) == 2  # siniflandirma modeli de calisir
+    assert "zoom_approximate" in z["issues"] and "low_resolution" not in z["issues"] and "qrs_approximate" not in z["issues"]
+    ma, mz = a["measures"], z["measures"]
+    assert ma["qrs_ms"] and ma["qt_ms"] and mz["pr_ms"] == ma["pr_ms"] and abs(mz["hr"] - 72) < 1.5
+    assert mz["qrs_ms"] == max(40.0, ma["qrs_ms"] - ZOOM_QRS_BIAS_MS) and mz["qt_ms"] == ma["qt_ms"] - ZOOM_QT_BIAS_MS and mz["qtc_fridericia"] < ma["qtc_fridericia"]
+    assert a["reliability"] == "high" and z["reliability"] == "medium"  # yakinlastirma "yuksek" guvenilirlik alamaz
+    said = explain.say_result({"kind": "ecg", "ecg": z}, "detailed")
+    assert "Yaklaşık PR" in said and "milisaniye" in said and "yaklaşın" not in said and "yakından" not in str(explain.ecg_explanation(z))
+    assert "yaklaşıktır" in str(explain.ecg_explanation(z))
+    assert analyze(_digital(x), ["25 mm/sn 10 mm/mV"], clf, native_px_mm=4.0)["limited"] and len(ran) == 2  # 4,3'un altinda yalnizca hiz + ritim
+    # Parcali cizgi yakinlastirmada da reddedilir: ayrinti yerine hizli okuma kalir
+    d = _digital(x)
+    d.coverage = 0.6
+    assert analyze(d, ["25 mm/sn 10 mm/mV"], clf, native_px_mm=5.0)["status"] == "insufficient"
+
+
 def test_detailed_announcement_leads_with_acs_findings_and_never_claims_absence():
     """Ayrintili okumada (12 MP / yakin cekim) ritim tipi, aks, araliklar ve QRS durumu soylenir; ST / infarkt
     bulgusu varsa EN BASTA soylenir. Bulgu yokken "MI yok" denmez."""
@@ -961,9 +987,9 @@ def test_12mp_photo_is_not_requested_when_it_cannot_reach_detail_resolution():
 
     rec = {"id": "ecg-old", "source": "dat_photo", "box": [0.1, 0.2, 0.9, 0.6]}
     h = hub()
-    Hub._request_detail(h, rec, 1.59)
+    Hub._request_detail(h, rec, 1.2)
     assert logs == ["detail_skip"] and not out and not said and not h._detail
-    Hub._request_detail(h, rec, 2.96)
+    Hub._request_detail(h, rec, 1.77)  # 12 MP'de ~4,8 piksel/mm: ayrintili okuma esiginin (4,3) ustu
     assert logs[-1] == "detail_request" and out[0]["hires"] and out[0]["id"] == "ecg-new" and len(said) == 1 and "ecg-new" in h._detail
     h = hub()
     Hub._request_detail(h, rec)  # cozunurluk bilinmiyorsa eskisi gibi istenir

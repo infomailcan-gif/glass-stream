@@ -44,9 +44,9 @@ class Settings(BaseModel):
     hires_quality: str = Field("low", pattern="^(low|medium|high)$")
     hires_resolution: str = Field("full", pattern="^(large|full)$")
     # 12 MP, yayin fotografinin ~2,7 kati cozunurluk verir (gercek oturum 2026-12-25: 1,59 -> 4,34 ve 2,13 -> 5,61 px/mm).
-    # Hizli okumada cozunurluk bunun altindaysa 12 MP de ayrintili olcum esigine (6 px/mm) cikamaz: yayin 12-17 sn
-    # bosuna durur. O durumda 12 MP istenmez.
-    hires_min_px_mm: float = 2.2
+    # Hizli okumada cozunurluk bunun altindaysa 12 MP de ayrintili okuma esigine (ecg.pipeline.LOWRES_PX_MM = 4,3)
+    # cikamaz: yayin 12-17 sn bosuna durur. O durumda 12 MP istenmez. 1,55 x 2,7 = 4,2 (sinirda olan da denenir).
+    hires_min_px_mm: float = 1.55
 
     # Konusma modeli
     llm_enabled: bool = True

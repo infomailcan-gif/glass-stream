@@ -179,8 +179,29 @@ def compare(m: Measures, model: dict, device: dict) -> list[dict]:
     return notes
 
 
-LOWRES_PX_MM = 6.0  # cekimde mm basina bundan az piksel varsa aralik olcumu guvenilmez (training/eval_lowres.py)
+# Cekimde mm basina bundan az piksel varsa yalnizca kalp hizi + ritim duzeni verilir. 6,0 idi; 12 MP fotograftan
+# kesilen (yakinlastirilan) EKG hekimin durdugu yerden 4,3-6 piksel/mm veriyor. training/eval_zoom.py (2026-12-25,
+# 24 EKG x 4 genislik = 96 okuma, 3,5-6,2 piksel/mm, tam okuma): 96/96 okundu; kalp hizi +-5 94/96, PR +-20 ms %95,
+# aks +-20 derece 84/93, ritim cumlesi 96/96 ayni; 4,4 ile 5,7 arasinda fark yok. 3,9 ve altinda QRS / QT'nin
+# olculebilme orani dusuyor (eval_qrs_lowres): sinir 4,3.
+LOWRES_PX_MM = 4.3
+# 4,3-6 piksel/mm ("yakinlastirilmis okuma"): bulaniklik QRS'i ve QT'yi tutarli bicimde uzun olcturuyor (ham sapma
+# medyan +22..+26 ve +13..+17 ms). Yanlilik dusulunce QRS +-15 ms %94, +-20 ms %96; QT +-30 ms %96 (ayni olcum).
+ZOOM_PX_MM = 6.0
+ZOOM_QRS_BIAS_MS = 24.0
+ZOOM_QT_BIAS_MS = 15.0
 SHARP_PX_MM = 9.0  # bunun altinda (orta cozunurluk) QRS suresi yaklasik kabul edilir
+
+
+def unbias_zoom(m: Measures) -> Measures:
+    """Yakinlastirilmis okumada olculen QRS / QT'den bilinen yanliligi dus; QTc duzeltilmis QT'den yeniden hesaplanir."""
+    qrs = max(40.0, m.qrs_ms - ZOOM_QRS_BIAS_MS) if m.qrs_ms else m.qrs_ms
+    qt = m.qt_ms - ZOOM_QT_BIAS_MS if m.qt_ms else m.qt_ms
+    qb, qf = m.qtc_bazett, m.qtc_fridericia
+    if qt and m.rr_ms:
+        rrs = m.rr_ms / 1000.0
+        qb, qf = round(qt / rrs**0.5), round(qt / rrs ** (1 / 3))
+    return replace(m, qrs_ms=qrs, qt_ms=qt, qtc_bazett=qb, qtc_fridericia=qf)
 
 
 def robust_rate(r_times: list[float]) -> tuple[float | None, float | None]:
@@ -246,10 +267,14 @@ def analyze(digital, lines: list[str], classifier=None, confirmed: dict | None =
     # Olcek sayfa genisliginden VARSAYILDIYSA (digitizer: izgara hic dogrulanamadi) ayrinti olcumu yapilmaz
     paged = "scale_from_page_width" in digital.issues
     limited = paged or (bool(native_px_mm) and native_px_mm < LOWRES_PX_MM)
+    zoom = not limited and bool(native_px_mm) and native_px_mm < ZOOM_PX_MM  # 12 MP'den yakinlastirilmis okuma
     gain_ok = cal["gain"] is not None
     qrs_est = None
     rows, segs = recalibrate(digital.rows, digital.segments, cal["speed"], cal["gain"] or 10.0)
     m = measure(rows, segs)
+    if zoom:
+        m = unbias_zoom(m)
+        out["issues"].append("zoom_approximate")
     if not gain_ok:  # genlik olcumleri guvenilmez
         out["issues"].append("gain_unknown")
         m.leads = {}
@@ -273,22 +298,24 @@ def analyze(digital, lines: list[str], classifier=None, confirmed: dict | None =
     # (2026-12-25, uzaklik + parlama olcumu). Gercek duzensiz ritim tam okunan cizgide yine bildirilir.
     # RR degiskenligi 0,30'un ustunde sayi verilmez: iki olcumde bu bantta kabul edilen 6 sonucun 4'u yanlisti
     # (>10 /dk); 0,15'in altindaki 220 sonucta hata yok (glare_eval + eval_enhance, 2026-12-25).
-    if limited and (digital.coverage < 0.7 or m.beats < 5 or (m.rr_cv or 0) > 0.30 or ((m.rr_cv or 0) > 0.22 and digital.coverage < 0.85)):
+    # Yakinlastirilmis okumada (4,3-6) ayni koruma gecerli: olcumu temiz benzetimle yapildi, gercek fotografta parcali
+    # cizgi ayni hatayi uretir; o durumda ayrinti yerine hizli okuma kalir.
+    if (limited or zoom) and (digital.coverage < 0.7 or m.beats < 5 or (m.rr_cv or 0) > 0.30 or ((m.rr_cv or 0) > 0.22 and digital.coverage < 0.85)):
         weak = True
     if paged and m.beats < 6:  # 10 saniyelik sayfa varsayimi: 6'dan az atim (< 36/dk) varsayimi desteklemez
         weak = True
     if m.beats < 3 or weak:
         return {**out, "status": "insufficient", "message": "Yeterli sayıda kalp atımı güvenilir biçimde seçilemedi; ölçüm yapılmadı. EKG'ye daha yakından bakın."}
     full = not limited and m.quality >= 0.6
-    soft = not limited and bool(native_px_mm) and native_px_mm < SHARP_PX_MM
+    soft = not limited and not zoom and bool(native_px_mm) and native_px_mm < SHARP_PX_MM  # yakinlastirmada yanlilik zaten dusuldu
     if soft and m.qrs_ms:
         out["issues"].append("qrs_approximate")
     model = classifier.run(rows, segs) if classifier is not None and full else {"findings": [], "evaluated": [], "inputs": []}
     rules = rule_findings(m, 140 if soft else 120)
     cross = compare(m, model, device)
     rel = ("low" if limited or m.quality < 0.6 or digital.layout_cost > 0.6 or any(not c["agree"] for c in cross)
-           else "high" if m.quality > 0.85 and cal["source"] and not assumed else "medium")
-    return {**out, "status": "ok", "limited": limited, "qrs_estimate": qrs_est, "measures": asdict(m), "rhythm": describe_rhythm(m, model, limited), "findings": model["findings"] + rules,
+           else "high" if m.quality > 0.85 and cal["source"] and not assumed and not zoom else "medium")  # yakinlastirma "yuksek" olamaz
+    return {**out, "status": "ok", "limited": limited, "zoom": zoom, "qrs_estimate": qrs_est, "measures": asdict(m), "rhythm": describe_rhythm(m, model, limited), "findings": model["findings"] + rules,
             "evaluated": model["evaluated"], "cross_check": cross, "reliability": rel, "seconds": round(rows.shape[1] / FS, 1), "_rows": rows, "_segments": segs}
 
 

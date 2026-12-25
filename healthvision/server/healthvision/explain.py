@@ -27,7 +27,9 @@ ECG_ISSUE = {
     "scale_from_page_width": "Kareler seçilemedi; sayfanın standart 12 derivasyon çıktısı (iz 250 mm) olduğu VARSAYILDI. Kalp hızı yaklaşıktır",
     "calibration_assumed": "Kâğıt hızı okunamadı; standart 25 mm/sn VARSAYILDI. Kayıt 50 mm/sn ise gerçek hız bunun iki katı, süreler yarısıdır",
     "qrs_approximate": "Orta çözünürlük: QRS süresi olduğundan 15-25 ms geniş ölçülebilir; 'geniş QRS' eşiği 140 ms alındı",
-    "low_resolution": "Görüntü çözünürlüğü düşük; yalnızca kalp hızı ve ritim düzeni ölçüldü (aralıklar, aks ve morfoloji için daha yakından bakın)",
+    "low_resolution": "Görüntü çözünürlüğü düşük; yalnızca kalp hızı ve ritim düzeni ölçüldü (aralıklar, aks ve morfoloji bu çözünürlükte ölçülemedi)",
+    "zoom_approximate": "Fotoğraftan yakınlaştırılarak okundu (mm başına 4,3-6 piksel): QRS ve QT'den bu çözünürlükte ölçülen sapma (24 ve 15 ms) "
+                        "düşüldü; aralıklar yaklaşıktır (benzetimde QRS %96 oranında ±20 ms, QT %96 oranında ±30 ms içinde)",
 }
 
 
@@ -64,7 +66,7 @@ def ecg_explanation(e: dict) -> dict:
                     f" — model puanı {x['score']:.2f} (test duyarlılığı %{100 * x['test_sensitivity']:.0f}, özgüllüğü %{100 * x['test_specificity']:.0f})")
                     + (" [deneysel]" if x.get("experimental") else "") for x in f]})
     elif e.get("limited"):
-        sec.append({"title": "Potansiyel bulgular", "text": "Bu çözünürlükte bulgu değerlendirmesi yapılmadı. Ayrıntılı ölçüm için EKG'ye daha yakından bakın."})
+        sec.append({"title": "Potansiyel bulgular", "text": "Bu çözünürlükte bulgu değerlendirmesi yapılmadı."})
     else:
         sec.append({"title": "Potansiyel bulgular", "text": "Değerlendirilen bulgulardan eşiği geçen olmadı."})
     if e["cross_check"]:
@@ -215,9 +217,11 @@ def say_result(rec: dict, detail: str = "short") -> str:
         ax = m.get("axis_deg")
         if ax is not None and not keys & {"LAD", "RAD"}:
             t += "Aks normal. " if -30 <= ax <= 90 else f"Aks {ax:.0f} derece. "
-        iv = [f"{nm} {m[k]:.0f}" for k, nm in (("pr_ms", "PR"), ("qrs_ms", "QRS"), ("qt_ms", "QT"), ("qtc_fridericia", "QTc")) if m.get(k)]
+        # Yakinlastirilmis okumada (12 MP'den kesim) araliklar yaklasiktir: 5'e yuvarlanir ve oyle soylenir
+        zoom = bool(e.get("zoom"))
+        iv = [f"{nm} {(5 * round(m[k] / 5)) if zoom else m[k]:.0f}" for k, nm in (("pr_ms", "PR"), ("qrs_ms", "QRS"), ("qt_ms", "QT"), ("qtc_fridericia", "QTc")) if m.get(k)]
         if iv:
-            t += ", ".join(iv) + " milisaniye. "
+            t += ("Yaklaşık " if zoom else "") + ", ".join(iv) + " milisaniye. "
         if m.get("qrs_ms") and "WIDE_QRS" not in keys:
             t += "QRS dar. "
         rest = [f for f in e["findings"] if f not in acs]
