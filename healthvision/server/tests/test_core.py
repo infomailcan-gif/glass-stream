@@ -781,6 +781,49 @@ def archive(tmp_path):
     a.close()
 
 
+def test_unreadable_glasses_photo_gets_a_second_look_with_enhancement(archive):
+    """Ilk okuma basarisizsa ayni fotograf farkli iyilestirmeyle bir kez daha okunur; hekimden yeni cekim istenmez."""
+    from types import SimpleNamespace
+
+    from healthvision.capture import Capture
+    from healthvision.pipeline import Pipeline
+    from healthvision.workers import EcgService
+
+    good, noise, attempts = synth_ecg(72).astype(np.float32), np.random.default_rng(0).normal(0, 0.01, (1, 5000)).astype(np.float32), []
+
+    class Ecg:
+        readable_on = 1  # hangi denemede okunur
+
+        def call(self, name, *a, timeout=None):
+            if name == "digitize":
+                attempt = a[3] if len(a) > 3 else 0
+                attempts.append(attempt)
+                rows = good if attempt >= self.readable_on else noise
+                return {"ms": 1, "device": "cpu", "layout": "x", "aligned": b"jpg%d" % attempt, "rows": rows, "segments": [{"lead": "II", "row": 0, "start": 0.0, "end": 10.0, "rhythm": True}],
+                        "meta": {"layout": "x", "layout_cost": 0.1, "coverage": 1.0, "issues": [], "px_per_mm": (7.0, 7.0), "native_px_per_mm": 3.2,
+                                 "enhance": ("sharpen", "sharpen+contrast")[attempt]}}
+            return EcgService.analyze(SimpleNamespace(clf=None), *a)
+
+    ocr = SimpleNamespace(call=lambda *a, **k: ["25 mm/sn 10 mm/mV"])
+    img = cv2.imencode(".jpg", page(1))[1].tobytes()
+
+    def run(source, readable_on):
+        attempts.clear()
+        Ecg.readable_on = readable_on
+        p, rec = Pipeline(archive, ocr, Ecg(), lambda *a: None, lambda cid: None), {"id": f"ecg-{source}-{readable_on}", "timing": {}}
+        p._ecg(rec, Capture(rec["id"], "ecg", 0.9, None, img, source, 0.0), page(1))
+        return rec
+
+    r = run("dat_photo", 1)
+    assert attempts == [0, 1] and r["status"] == "ok" and "enhanced_retry" in r["ecg"]["issues"] and abs(r["ecg"]["measures"]["hr"] - 72) < 2
+    assert r["signal_meta"]["enhance"] == "sharpen+contrast" and archive.get_file(r["id"], "corrected.jpg") == b"jpg1" and "second_look_ms" in r["timing"]
+    r = run("dat_photo", 9)  # ikinci bakis da okuyamadi: ilk sonuc (okunamadi) kalir
+    assert attempts == [0, 1] and r["status"] == "insufficient" and r["signal_meta"]["enhance"] == "sharpen" and archive.get_file(r["id"], "corrected.jpg") == b"jpg0"
+    r = run("dat_photo", 0)  # ilk bakista okundu: ikinci bakis yok (bekleme uzamaz)
+    assert attempts == [0] and r["status"] == "ok" and "enhanced_retry" not in r["ecg"]["issues"]
+    assert run("upload", 1)["status"] == "insufficient" and attempts == [0]  # yukleme: olculmus yol degismez
+
+
 def test_archive_is_encrypted_at_rest(archive, tmp_path):
     archive.put_file("lab-1", "original.jpg", b"GIZLI-GORUNTU")
     archive.save({"id": "lab-1", "kind": "lab", "created": 1.0, "status": "ok", "text": "Ayse Yilmaz Glukoz"})

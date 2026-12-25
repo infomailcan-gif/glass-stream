@@ -135,17 +135,47 @@ class Pipeline:
         meta = {**dig["meta"], "ms": dig["ms"], "device": dig["device"]}
         rec["signal_meta"], rec["segments"], rec["text"] = meta, dig["segments"], "\n".join(box["lines"])
         self.finish_ecg(rec, dig["rows"], None)
+        if rec["status"] == "insufficient" and cap.source == "dat_photo" and (meta.get("coverage") or 0) >= 0.3 and meta.get("enhance"):
+            self._ecg_second_look(rec, cap)
 
-    def finish_ecg(self, rec: dict, rows: np.ndarray, confirmed: dict | None) -> None:
-        """Olcum + siniflandirma + aciklama. Kalibrasyon onayindan sonra da cagrilir."""
+    def _ecg_second_look(self, rec: dict, cap: Capture) -> None:
+        """Kendini duzeltme: gozluk fotografi okunamadiysa hekimden yeni cekim istemeden ayni fotograf farkli
+        iyilestirmeyle (keskinlestirme + yerel kontrast) bir kez daha okunur (~2 sn; yeni foto dongusu 6-8 sn).
+
+        12 gercek cekimde (2026-12-25) okunamayan 4'un 2'sini kurtardi, ikisi de dogru hizla. Ikinci bakisin
+        sonucu daha siki kabul edilir (duzenli RR, en az 6 atim): ilk bakista okunamayan goruntu zordur.
+        """
+        t0 = time.perf_counter()
+        try:
+            dig = self.ecg.call("digitize", cap.id, cap.data, cap.box, 1, timeout=60)
+            trial = {**rec, "timing": dict(rec["timing"]), "signal_meta": {**dig["meta"], "ms": dig["ms"], "device": dig["device"]}, "segments": dig["segments"]}
+            cal = self.finish_ecg(trial, dig["rows"], None, export=False)
+        except WorkerError:
+            return
+        m = trial["ecg"].get("measures") or {}
+        rec["timing"]["second_look_ms"] = int((time.perf_counter() - t0) * 1000)
+        if trial["status"] != "ok" or (m.get("rr_cv") or 0) > 0.15 or (m.get("beats") or 0) < 6:
+            return
+        trial["ecg"]["issues"].append("enhanced_retry")
+        trial["explanation"] = explain.ecg_explanation(trial["ecg"])
+        trial["timing"]["second_look_ms"] = rec["timing"]["second_look_ms"]
+        rec.update(trial)
+        self.ar.put_file(cap.id, "corrected.jpg", dig["aligned"])
+        self._save_signal(cap.id, dig["rows"], dig["segments"])
+        if cal:
+            self._export_signal(cap.id, *cal)
+
+    def finish_ecg(self, rec: dict, rows: np.ndarray, confirmed: dict | None, export: bool = True) -> tuple | None:
+        """Olcum + siniflandirma + aciklama. Kalibrasyon onayindan sonra da cagrilir. Doner: kalibre (satirlar, parcalar)."""
         meta = {**rec["signal_meta"], "assume_calibration": settings.assume_standard_calibration}
         e = self.ecg.call("analyze", rows, rec["segments"], meta, rec["text"].splitlines(), confirmed, timeout=90)
         cal_rows, cal_segs = e.pop("_rows", None), e.pop("_segments", None)
-        if cal_rows is not None:
+        if cal_rows is not None and export:
             self._export_signal(rec["id"], cal_rows, cal_segs)
         rec["ecg"], rec["status"] = e, e["status"]
         rec["subtype"] = explain.lead_type(e["lead_count"])
         rec["explanation"] = explain.ecg_explanation(e)
+        return None if cal_rows is None else (cal_rows, cal_segs)
 
     def _save_signal(self, rid: str, rows: np.ndarray, segs: list[dict]) -> None:
         b = io.BytesIO()

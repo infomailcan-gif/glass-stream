@@ -23,6 +23,7 @@ ECG_ISSUE = {
     "too_short": "Kayıt ölçüm için çok kısa", "few_beats": "Yeterli atım yok", "upside_down": "Kâğıt ters görünüyor",
     "hr_implausible": "Hesaplanan hız olası değil", "grid_scale_uncertain": "Kâğıttaki kare ölçeği doğrulanamadı",
     "grid_scale_corrected": "Kare ölçeği sayfanın kendi ızgarasından yeniden hesaplandı",
+    "enhanced_retry": "İlk okuma başarısızdı; fotoğraf keskinleştirilip kontrastı artırılarak yeniden okundu",
     "scale_from_page_width": "Kareler seçilemedi; sayfanın standart 12 derivasyon çıktısı (iz 250 mm) olduğu VARSAYILDI. Kalp hızı yaklaşıktır",
     "calibration_assumed": "Kâğıt hızı okunamadı; standart 25 mm/sn VARSAYILDI. Kayıt 50 mm/sn ise gerçek hız bunun iki katı, süreler yarısıdır",
     "qrs_approximate": "Orta çözünürlük: QRS süresi olduğundan 15-25 ms geniş ölçülebilir; 'geniş QRS' eşiği 140 ms alındı",
@@ -205,7 +206,7 @@ def say_result(rec: dict, detail: str = "short") -> str:
             return ("EKG okundu. " + (f"Doğrulanması gereken {_NUM.get(n, n)} bulgu mevcut." if n else "Eşiği geçen bulgu yok; bu, EKG'nin normal olduğu anlamına gelmez.")
                     + assumed + " Ayrıntıları uygulamada inceleyebilirsiniz.")
         t = (f"Kalp hızı {m['hr']:.0f}. " if m["hr"] else "") + _spoken(e["rhythm"]) + ". "  # vizitte once sonuc: giris cumlesi yok
-        iv = [f"{nm} {m[k]:.0f}" for k, nm in (("pr_ms", "PR"), ("qrs_ms", "QRS"), ("qtc_fridericia", "QTc")) if m.get(k)]
+        iv = [f"{nm} {m[k]:.0f}" for k, nm in (("pr_ms", "PR"), ("qrs_ms", "QRS"), ("qt_ms", "QT"), ("qtc_fridericia", "QTc")) if m.get(k)]
         if iv:
             t += ", ".join(iv) + " milisaniye. "
         t += (f"{_NUM.get(n, n).capitalize() if n in _NUM else n} bulgu: " + _join([_spoken(f["name"]) for f in e["findings"][:5]]) + "." if n

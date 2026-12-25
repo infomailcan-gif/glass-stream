@@ -195,9 +195,12 @@ def robust_rate(r_times: list[float]) -> tuple[float | None, float | None]:
 
 
 QRS_BLUR_MS = 175.0  # bulaniklik QRS'i ~175 / (piksel/mm) ms genisletir: 3,9'da +45 (eval_qrs_lowres), 6-9'da +15-25
+# Buyutmeden once keskinlestirilen gozluk fotografinda genisleme daha az: 3,1 piksel/mm'de +38, 3,9'da +30 ms
+# (eval_enhance.py, 14 EKG, 4'u genis QRS). Eski katsayi kullanilirsa 130 ms'lik QRS 104 cikiyor ("dar"a cok yakin).
+QRS_BLUR_SHARP_MS = 118.0
 
 
-def coarse_qrs(qrs_ms: float | None, native_px_mm: float | None, beats: int, speed: float = 25.0) -> dict | None:
+def coarse_qrs(qrs_ms: float | None, native_px_mm: float | None, beats: int, speed: float = 25.0, blur_ms: float = QRS_BLUR_MS) -> dict | None:
     """Dusuk cozunurlukte QRS milisaniye olarak VERILMEZ; yalnizca kaba sinif: dar / sinirda / genis.
 
     Olcum (eval_qrs_lowres, 3,9 piksel/mm, 18 EKG): ham deger medyan +45 ms genis; yanlilik dusulunce %75'i
@@ -207,11 +210,12 @@ def coarse_qrs(qrs_ms: float | None, native_px_mm: float | None, beats: int, spe
     """
     if not qrs_ms or not native_px_mm or native_px_mm < 2.8 or beats < 5:
         return None
-    est = qrs_ms - QRS_BLUR_MS / native_px_mm * 25.0 / (speed or 25.0)  # bulaniklik piksel cinsindendir: 50 mm/sn'de yarisi kadar ms
+    est = qrs_ms - blur_ms / native_px_mm * 25.0 / (speed or 25.0)  # bulaniklik piksel cinsindendir: 50 mm/sn'de yarisi kadar ms
     return {"class": "narrow" if est < 100 else "wide" if est >= 135 else "borderline", "raw_ms": round(float(qrs_ms)), "est_ms": round(est)}
 
 
-def analyze(digital, lines: list[str], classifier=None, confirmed: dict | None = None, assume: bool = False, native_px_mm: float | None = None) -> dict:
+def analyze(digital, lines: list[str], classifier=None, confirmed: dict | None = None, assume: bool = False, native_px_mm: float | None = None,
+            enhance: str | None = None) -> dict:
     """digital: digitizer.Digital. confirmed: kullanicinin onayladigi {'speed','gain'}.
 
     assume: hiz yazisi okunamadiysa (monitorden okuma) standart 25 mm/sn varsay ve bunu ACIKCA isaretle.
@@ -253,7 +257,11 @@ def analyze(digital, lines: list[str], classifier=None, confirmed: dict | None =
         # Dusuk cozunurluk: QRS / QT sinirlari piksel boyutunun altinda; yalnizca hiz ve ritim duzeni verilir
         out["issues"].append("low_resolution")
         hr, cv = robust_rate(m.r_times)
-        qrs_est = coarse_qrs(m.qrs_ms, native_px_mm, m.beats, cal["speed"])
+        # Kaba QRS sinifi yalnizca duzenli ritimde (duzensiz ritimde medyan atim guvenilmez: olcumde dar QRS'e
+        # "genis" denen tek ornek buydu) ve ikinci bakis (keskin + kontrast) DISINDA verilir: o gorselde yanlilik
+        # dagiliyor (-30 / +50 ms) ve genis bir QRS "dar" cikti (eval_enhance.py).
+        if cv is not None and cv <= 0.15 and enhance != "sharpen+contrast":
+            qrs_est = coarse_qrs(m.qrs_ms, native_px_mm, m.beats, cal["speed"], QRS_BLUR_SHARP_MS if enhance == "sharpen" else QRS_BLUR_MS)
         m = replace(m, hr=hr, rr_ms=round(60000 / hr) if hr else None, rr_cv=cv, pr_ms=None, qrs_ms=None, qt_ms=None, qtc_bazett=None, qtc_fridericia=None,
                     axis_deg=None, p_present=None, premature=0, premature_wide=0, leads={})
     if m.quality < 0.6:
@@ -263,7 +271,9 @@ def analyze(digital, lines: list[str], classifier=None, confirmed: dict | None =
     # Parcali cizgi + degisken RR birlikteyse kacan atim olasiligi yuksek: 116 benzetim sonucunda bu imzayi
     # tasiyan 5 okumanin 4'u yanlisti (kalp hizi 6-15 /dk dusuk); eleyince kalan 111'de >10 hata 3 -> 1
     # (2026-12-25, uzaklik + parlama olcumu). Gercek duzensiz ritim tam okunan cizgide yine bildirilir.
-    if limited and (digital.coverage < 0.7 or m.beats < 5 or (m.rr_cv or 0) > 0.35 or ((m.rr_cv or 0) > 0.22 and digital.coverage < 0.85)):
+    # RR degiskenligi 0,30'un ustunde sayi verilmez: iki olcumde bu bantta kabul edilen 6 sonucun 4'u yanlisti
+    # (>10 /dk); 0,15'in altindaki 220 sonucta hata yok (glare_eval + eval_enhance, 2026-12-25).
+    if limited and (digital.coverage < 0.7 or m.beats < 5 or (m.rr_cv or 0) > 0.30 or ((m.rr_cv or 0) > 0.22 and digital.coverage < 0.85)):
         weak = True
     if paged and m.beats < 6:  # 10 saniyelik sayfa varsayimi: 6'dan az atim (< 36/dk) varsayimi desteklemez
         weak = True

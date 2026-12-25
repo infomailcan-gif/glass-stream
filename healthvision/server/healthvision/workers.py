@@ -32,6 +32,21 @@ def upscale_small(img: np.ndarray, target: int = 2300, max_scale: float = 4.0, s
     return cv2.addWeighted(img, 1 + sharpen, blur, -sharpen, 0), s
 
 
+PRE_SHARPEN = True  # gozluk fotografinda ilk denemede buyutmeden once keskinlestir (eval_enhance.py)
+
+
+def unsharp(img: np.ndarray, sigma: float, amount: float) -> np.ndarray:
+    """Dogrusal keskinlestirme (uretken degil: goruntuye olmayan ayrinti eklemez, var olan kenari belirginlestirir)."""
+    return cv2.addWeighted(img, 1 + amount, cv2.GaussianBlur(img, (0, 0), sigma), -amount, 0)
+
+
+def local_contrast(img: np.ndarray) -> np.ndarray:
+    """Parlaklik kanalinda yerel kontrast esitleme (CLAHE): silik monitor fotografinda cizgi zeminden ayrilir."""
+    lab = cv2.cvtColor(img, cv2.COLOR_BGR2LAB)
+    lab[..., 0] = cv2.createCLAHE(2.0, (8, 8)).apply(lab[..., 0])
+    return cv2.cvtColor(lab, cv2.COLOR_LAB2BGR)
+
+
 def flatten_glare(img: np.ndarray, min_saturated: float = 0.2, min_floor: float = 50.0) -> tuple[np.ndarray, float, bool]:
     """Asiri pozlanmis (parlak monitor) EKG kirpintisinda cizgiyi belirginlestir. Doner: (goruntu, doygun piksel orani, uygulandi mi).
 
@@ -194,22 +209,34 @@ class EcgService:
         self.clf.predict(np.zeros((12, 5000), np.float32))
         self.clf.predict(np.zeros((1, 5000), np.float32))
 
-    def digitize(self, rid: str, data: bytes, box) -> dict:
-        """Fotograftan sinyal cikar."""
+    def digitize(self, rid: str, data: bytes, box, attempt: int = 0) -> dict:
+        """Fotograftan sinyal cikar.
+
+        attempt: gozluk fotografinda (kucuk kirpinti) goruntu iyilestirme basamagi. 0: buyutmeden once
+        keskinlestir. 1: ilk deneme okunamadiysa (pipeline) buyuttukten sonra keskinlestir + yerel kontrast.
+        Olcum: training/eval_enhance.py ve 12 gercek gozluk cekimi (2026-12-25).
+        """
         img = decode(data)
         if box is not None:
             img = crop(img, box, pad=0.04)  # perspektifi sayisallastirici kendi izgarasindan duzeltir
         src = [img.shape[1], img.shape[0]]
         img, glare, deglared = flatten_glare(img)  # parlak monitor: yalnizca parlama imzasinda devreye girer
+        small = max(img.shape[:2]) < 1400
+        enhance = None
+        if small and attempt == 0 and PRE_SHARPEN:
+            img, enhance = unsharp(img, 1.0, 1.5), "sharpen"
         # Gozluk fotografi araliginda (650-1300 px) 1900 hem daha hizli hem daha isabetli: 54/54 sonuc, hepsi
         # kalp hizi +-5, 1,7 sn (2300: 52/54, 2,4 sn; 1600: 45/54). Daha buyuk girdide olculmus 2300 kalir.
-        img, up = upscale_small(img, 1900 if max(img.shape[:2]) < 1400 else 2300)
+        img, up = upscale_small(img, 1900 if small else 2300)
+        if small and attempt == 1:
+            img, enhance = local_contrast(unsharp(img, 2.0, 1.0)), "sharpen+contrast"
         d = self.dz.run(img)
         release_memory()
         native = round(d.px_per_mm[0] / up, 2) if d.px_per_mm[0] else 0.0  # cekimdeki gercek cozunurluk
         return {"ms": d.ms, "device": d.device, "layout": d.layout, "aligned": encode_jpeg(d.aligned), "rows": d.rows, "segments": [asdict(s) for s in d.segments],
                 "meta": {"layout": d.layout, "layout_cost": d.layout_cost, "coverage": d.coverage, "issues": d.issues, "px_per_mm": d.px_per_mm,
-                         "upscale": round(up, 2), "source_px": src, "native_px_per_mm": native, "saturated": round(glare, 3), "deglared": deglared}}
+                         "upscale": round(up, 2), "source_px": src, "native_px_per_mm": native, "saturated": round(glare, 3), "deglared": deglared,
+                         "enhance": enhance}}
 
     def analyze(self, rows: np.ndarray, segments: list[dict], meta: dict, lines: list[str], confirmed: dict | None = None) -> dict:
         from .ecg.digitizer import Digital, Segment
@@ -217,7 +244,8 @@ class EcgService:
 
         d = Digital(rows, [Segment(**s) for s in segments], meta["layout"], meta["layout_cost"], tuple(meta["px_per_mm"]), np.zeros((1, 1, 3), np.uint8),
                     meta["coverage"], meta.get("ms", 0), meta.get("device", ""), 0, list(meta["issues"]))
-        out = analyze(d, lines, self.clf, confirmed, assume=bool(meta.get("assume_calibration")), native_px_mm=meta.get("native_px_per_mm"))
+        out = analyze(d, lines, self.clf, confirmed, assume=bool(meta.get("assume_calibration")), native_px_mm=meta.get("native_px_per_mm"),
+                      enhance=meta.get("enhance"))
         if "_segments" in out:
             out["_segments"] = [asdict(s) for s in out["_segments"]]
         return out
