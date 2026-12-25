@@ -43,11 +43,30 @@ GlassBridge yayını şifresizdir ve 8000 portundaki sayfadan ağdaki herkes izl
 
 İyi sonuç için kâğıt karenin çoğunu doldursun, düz dursun ve ışık yansımasın.
 
+Tarama sırasında sonuç gelince ekran kapanmaz: sonuç canlı görüntünün altında *Son sonuç* kartında görünür ve seslendirilir; karta dokununca ayrıntı açılır.
+
+### Monitörden ve uzaktan okuma
+
+Gözlük fotoğrafı 1080×1440 pikseldir. EKG kadrajın tamamını doldursa bile milimetre başına yaklaşık 4 piksel düşer; bu çözünürlükte:
+
+| Çekimde EKG | Ne ölçülür |
+|---|---|
+| Küçük / uzak (mm başına 6 pikselden az) | Yalnızca **kalp hızı ve ritim düzeni**. Anons: "Kalp hızı yaklaşık 83, ritim düzenli. Ayrıntılı ölçüm için yaklaşın." |
+| Orta (6-9 piksel) | Hız, PR, QT; QRS yaklaşık ("geniş QRS" eşiği 140 ms) |
+| Yakın / yüksek çözünürlük (9 piksel ve üzeri) | Tüm ölçümler ve bulgular |
+| Çok uzak | Analiz yapılmaz: "Çok uzak. Biraz yaklaşın." |
+
+- Uzaktan yalnızca hız okunduysa aynı EKG'ye **yaklaşmanız yeterlidir**: belge kadrajda belirgin büyüyünce kendiliğinden yeniden çekilir ve ayrıntılı sonuç eskisinin yerine geçer.
+- Okunamayan belge bir kez söylenir ("EKG okunamadı. Biraz yaklaşın ve düz bakın."), ardından sessizce yeniden denenir; okunamayan denemeler arşivde birikmez.
+- Ekrandaki EKG'yi büyütmek (zoom) ve ekrana dik bakmak, yaklaşmakla aynı etkiyi yapar.
+- *Ayarlar → Gözlük → Yüksek çözünürlüklü fotoğraf (deneysel)* gözlükten daha büyük fotoğraf ister. Gerçek gözlükte denenmedi; çalışmazsa kendiliğinden normal fotoğrafa döner.
+
 ## 5. EKG kartı
 
 - Üstte orijinal fotoğraf (dokununca büyür), altında ölçümler.
 - Her ölçümün altında *Cihaz: …* yazıyorsa, bu EKG cihazının kâğıda bastığı değerdir.
-- **"Kâğıt hızını onaylayın"** çıkarsa hız okunamamıştır ve hiçbir sayı üretilmemiştir. Kâğıdın kenarında yazan değeri (25 veya 50 mm/sn) seçin. Yanlış hız bütün süreleri iki kat hatalı gösterir.
+- **Kâğıt hızı okunamazsa** (monitörde çoğu zaman yazmaz) standart **25 mm/sn varsayılır** ve bu hem kartta ("VARSAYILDI") hem anonsta ("Kâğıt hızı yirmi beş varsayıldı") söylenir. Kayıt 50 mm/sn ise gerçek kalp hızı söylenenin **iki katı**, süreler yarısıdır; kayıt kartındaki *Kâğıt hızı varsayıldı* bölümünden doğru değeri seçin, ölçüm yeniden yapılır. Kazanç (mm/mV) hiçbir zaman varsayılmaz: okunamadıysa genlik ve ST ölçümü yapılmaz.
+- Varsayımı kapatmak için `data\settings.json` içine `"assume_standard_calibration": false` yazıp sunucuyu yeniden başlatın. Kapalıyken hız okunamazsa **"Kâğıt hızını onaylayın"** çıkar ve hiçbir sayı üretilmez.
 - *[deneysel]* etiketli ST bulguları henüz güvenilir değildir.
 
 ## 6. Tahlil kartı
@@ -69,7 +88,8 @@ Asistan yalnızca kayıtlı ölçümleri açıklar. Kayıtta olmayan bir sayı i
 
 ## 8. Ses ve gizlilik
 
-- Sağlık bilgisi yalnızca gözlükten veya kulaklıktan okunur. Bağlantı koparsa okuma durur. Telefon hoparlörüne *Ayarlar*'dan ayrıca izin vermeniz gerekir.
+- Sağlık bilgisi yalnızca gözlükten veya kulaklıktan okunur. Bağlantı koparsa okuma durur. Gözlük ses çıkışı olarak bağlı değilken ilk bildirimde uygulama **"Hoparlörden oku?"** diye sorar; siz onaylamadan telefon hoparlöründen okumaz (*Ayarlar → Ses → Telefon hoparlörüne izin ver* ile de açılıp kapanır).
+- Canlı Tarama ekranındaki *Ses çıkışı* satırı sesin nereye gittiğini gösterir.
 - Sonuçlar varsayılan olarak ayrıntılı okunur (kalp hızı, bulgu ve parametre adları). Gözlüğün hoparlörünü yanınızdakiler duyabilir; kalabalıkta *Ayarlar → Ses → Ayrıntı → Kısa* seçin.
 - Mikrofon yalnızca PROMPT VER açıkken çalışır.
 - Görüntü ve kayıtlar bu bilgisayarda şifreli durur (`data` klasörü); hiçbir yapay zekâ servisine gönderilmez.

@@ -108,8 +108,10 @@ def pair(b: PairBody):
 def lan_addresses() -> list[str]:
     import psutil
 
-    out = []
+    out, up = [], psutil.net_if_stats()
     for name, addrs in psutil.net_if_addrs().items():
+        if name in up and not up[name].isup:
+            continue  # baglantisi kopmus arayuzun eski adresi QR'a girmesin
         for a in addrs:
             if a.family == socket.AF_INET and not a.address.startswith(("127.", "169.254.")):
                 out.append((0 if a.address.startswith("100.") else 1 if a.address.startswith("192.168.") else 2, a.address))
@@ -129,7 +131,7 @@ def pairing(req: Request, host: str | None = None):
     h = host if host in hosts else (hosts[0] if hosts else "127.0.0.1")
     url = f"healthvision://pair?host={h}&port={settings.tls_port}&fp={hub.fingerprint}&code={hub.devices.new_pairing_code()}"
     b = io.BytesIO()
-    segno.make(url, error="m").save(b, kind="svg", scale=6, border=2, dark="#0B1220", light="#FFFFFF")
+    segno.make(url, error="m").save(b, kind="svg", scale=6, border=3, omitsize=True, dark="#0B1220", light="#FFFFFF")
     return {"url": url, "host": h, "hosts": hosts, "svg": b.getvalue().decode(), "expires_s": 600}
 
 

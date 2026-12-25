@@ -24,13 +24,16 @@ class Settings(BaseModel):
     relay_url: str = "ws://127.0.0.1:8000/view"
 
     # Algilama / yakalama
-    detect_fps: float = 8.0
+    detect_fps: float = 10.0
     detect_min_conf: float = 0.55
-    stable_hits: int = 4  # son `stable_window` karede en az bu kadar ayni belge
-    stable_window: int = 6
+    stable_hits: int = 3  # son `stable_window` karede en az bu kadar ayni belge
+    stable_window: int = 5
     min_quality: float = 0.45
     photo_timeout_s: float = 6.0
     low_quality_hint_s: float = 4.0
+    # EKG'de hiz yazisi okunamazsa (monitorden okuma) 25 mm/sn varsay ve bunu bildir. Kapaliyken olcum uretilmez.
+    assume_standard_calibration: bool = True
+    read_retries: int = 2  # okunamayan belge icin sessiz yeniden cekim sayisi
 
     # Konusma modeli
     llm_enabled: bool = True

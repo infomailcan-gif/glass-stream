@@ -128,13 +128,15 @@ class Digitizer:
         self.torch = torch
         self.model = InferenceWrapper(config=CN(c), device="cpu", resample_size=self.resample, rotate_on_resample=True,
                                       apply_dewarping=False)  # alt aglar zaten eval(); Dewarper .eval() ile bozuluyor
-        # Agir ag karolarla GPU'da, geometri CPU'da (bkz. _tiled)
+        # Aglar karolarla GPU'da, geometri de bellek yettikce GPU'da (bkz. run / _tiled)
         self.tile = int(os.environ.get("HV_ECG_TILE", 640))
         self._seg_device = self.device
         seg, names = self.model.segmentation_model, self.model.identifier.unet
+        self._nets = (seg, names)
         self.model.segmentation_model = None  # nn.Module kaydini kaldir, yerine karolu islevi koy
         object.__setattr__(self.model, "segmentation_model", lambda t: self._tiled(seg, 4, t))
-        self.model.identifier.unet = _Wrapped(lambda t: self._tiled(names, 13, t))
+        # Ad agi yazi haritasinda calisir; yazi olmayan karolar "arka plan"dir (kanal 12), hesaplanmaz
+        self.model.identifier.unet = _Wrapped(lambda t: self._tiled(names, 13, t, skip_empty=12))
         import yaml as _y
 
         self.layouts = _y.safe_load(self._layouts(src).read_text(encoding="utf-8"))
@@ -159,28 +161,46 @@ class Digitizer:
         out.write_text(yaml.safe_dump(d, sort_keys=False), encoding="utf-8")
         return out
 
+    def warm(self) -> None:
+        """Agirliklari ve GPU baglamini sicak tut: bosta kalinca Windows bunlari diske atiyor, ilk analiz 3 kat yavasliyordu."""
+        torch = self.torch
+        self._seg_device = self.device
+        with torch.inference_mode():
+            for net, ch, cin in zip(self._nets, (4, 13), (3, 1)):  # cizgi agi RGB, ad agi tek kanal (yazi haritasi) alir
+                self._tiled(net, ch, torch.rand(1, cin, self.tile, self.tile))
+
     # ------------------------------------------------------------
     def run(self, img: np.ndarray) -> Digital:
         t0 = time.perf_counter()
         torch = self.torch
+        k = self.resample / max(img.shape[:2])
+        if k < 1:  # tam boy fotografi GPU'ya tasimak yerine once kucult
+            img = cv2.resize(img, None, fx=k, fy=k, interpolation=cv2.INTER_AREA)
         x = torch.from_numpy(cv2.cvtColor(img, cv2.COLOR_BGR2RGB).copy()).permute(2, 0, 1)[None]
+        # (aglar, geometri): bellek yetmezse adim adim CPU'ya duser; sonuc ayni, sure uzar
+        plans = [("cuda", "cuda"), ("cuda", "cpu"), ("cpu", "cpu")] if self.device == "cuda" else [("cpu", "cpu")]
         try:
-            out = self._infer(x, self.device)
-            dev = self.device
-        except torch.cuda.OutOfMemoryError:
-            torch.cuda.empty_cache()
-            out, dev = self._infer(x, "cpu"), "cpu"
+            for i, (nets, geo) in enumerate(plans):
+                try:
+                    out, dev = self._infer(x, nets, geo), nets if nets == geo else f"{nets}+{geo}"
+                    break
+                except torch.cuda.OutOfMemoryError:
+                    torch.cuda.empty_cache()
+                    if i == len(plans) - 1:
+                        raise
         finally:
             if self.device == "cuda":
                 torch.cuda.empty_cache()  # LLM ile ayni karti paylasiyoruz
         return self._build(out, int((time.perf_counter() - t0) * 1000), dev)
 
-    def _infer(self, x, device: str):
-        self._seg_device = device
-        return self.model(x, None)
+    def _infer(self, x, nets: str, geometry: str):
+        self._seg_device = nets
+        self.model.device = self.model.identifier.device = geometry
+        with self.torch.inference_mode():
+            return self.model(x, None)
 
-    def _tiled(self, net, channels: int, t):
-        """Segmentasyonu GPU'da ortusen karolarla calistir (VRAM ~0,6 GB); sonuc CPU'da birlesir.
+    def _tiled(self, net, channels: int, t, skip_empty: int | None = None):
+        """Agi GPU'da ortusen karolarla calistir; sonuc `t` hangi aygittaysa orada birlesir.
 
         Tum goruntuyu tek seferde vermek 2000 pikselde 4 GB'i asiyor ve LLM'e yer birakmiyor.
         """
@@ -188,21 +208,29 @@ class Digitizer:
         if self._seg_device != "cuda":
             return net.to("cpu")(t)
         net.to("cuda")
-        T, O = self.tile, 160
+        T, O, dv = self.tile, 160, t.device
         _, _, H, W = t.shape
         H2, W2 = max(T, -(-H // 128) * 128), max(T, -(-W // 128) * 128)
         p = torch.nn.functional.pad(t, (0, W2 - W, 0, H2 - H), mode="replicate")
-        ramp = torch.clamp(torch.minimum(torch.arange(T) + 1, T - torch.arange(T)).float() / O, max=1.0)
+        r = torch.arange(T, device=dv)
+        ramp = torch.clamp(torch.minimum(r + 1, T - r).float() / O, max=1.0)
         w = (ramp[:, None] * ramp[None, :]).clamp(min=1e-3)
-        acc, norm = torch.zeros(1, channels, H2, W2), torch.zeros(1, 1, H2, W2)
+        half = torch.float16 if dv.type == "cuda" else torch.float32  # 13 kanalli tam boy harita float32'de ~800 MB tutuyor
+        acc, norm = torch.zeros(1, channels, H2, W2, device=dv, dtype=half), torch.zeros(1, 1, H2, W2, device=dv, dtype=half)
+        w = w.to(half)
         starts = lambda n: sorted({min(i, n - T) for i in range(0, max(1, n - O), T - O)})  # noqa: E731
         for y in starts(H2):
             for z in starts(W2):
+                if skip_empty is not None and float(p[:, :, y:y + T, z:z + T].max()) < 0.1:
+                    acc[:, skip_empty, y:y + T, z:z + T] += 12 * w
+                    norm[:, :, y:y + T, z:z + T] += w
+                    continue
                 with torch.autocast("cuda", dtype=torch.float16):
                     o = net(p[:, :, y:y + T, z:z + T].to("cuda"))
-                acc[:, :, y:y + T, z:z + T] += o.float().cpu() * w
+                acc[:, :, y:y + T, z:z + T] += o.to(dv, half) * w
                 norm[:, :, y:y + T, z:z + T] += w
-        return (acc / norm)[:, :, :H, :W]
+        out = acc.div_(norm)[:, :, :H, :W]
+        return out if channels > 4 else out.float()
     def _build(self, out: dict, ms: int, device: str) -> Digital:
         raw = out["signal"]["raw_lines"].float().numpy()  # (satir, genislik) piksel, asagi dogru artar
         mmx, mmy = float(out["pixel_spacing_mm"]["x"]), float(out["pixel_spacing_mm"]["y"])

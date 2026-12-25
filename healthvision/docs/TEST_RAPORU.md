@@ -7,8 +7,9 @@ Tarih: 2026-12-17, sürüm 0.1.0. Tüm sonuçlar bu bilgisayarda alındı. Tekra
 | Konu | Durum |
 |---|---|
 | Bilgisayar tarafı (algılama, EKG, OCR, arşiv, asistan, API) | Test edildi |
-| iPhone uygulaması | **Derlenmedi ve çalıştırılmadı.** SDK çağrıları 1.0.1 arayüz dosyalarıyla karşılaştırıldı, o kadar |
-| Gerçek gözlük, gerçek mikrofon, gerçek Bluetooth | **Test edilmedi** |
+| iPhone uygulaması | 2026-12-24'te derlendi, telefona kuruldu, eşleşti. 2026-12-25 değişiklikleri (ses izni sorusu, sonuç kartı, deneysel yüksek çözünürlük) **cihazda denenmedi** |
+| Gerçek gözlük | 2026-12-24: görüntü akışı 15,6 kare/sn ve DAT fotoğrafı (1080×1440) çalıştı. EKG okuma o gün başarısızdı; düzeltme için bölüm 4b |
+| Gerçek mikrofon, gözlükten ses | **Test edilmedi** (kullanıcı ses duymadığını bildirdi; neden cihazda doğrulanmadı) |
 | Gerçek Türk laboratuvar kâğıdı | **Test edilmedi**; sonuçlar sentetik raporlardandır |
 | Klinik doğrulama | **Yok** |
 
@@ -75,6 +76,43 @@ Referans: aynı kaydın özgün dijital sinyali. 70 fotoğraf.
 
 **Bilinen sapma:** kalın ve bulanık çizgide QRS olduğundan geniş ölçülüyor. "Geniş QRS" bulgusu fotoğrafta yanlış pozitif verebilir.
 
+## 4b. Gözlük çözünürlüğünde EKG (2026-12-25)
+
+Gerçek gözlük oturumunda (2026-12-24) her çekim "EKG çizgisi bulunamadı" ya da "kâğıt hızı okunamadı" ile bitti. Neden: gözlük fotoğrafı 1080×1440; EKG kadrajı doldursa bile ~4 piksel/mm düşüyor, sayısallaştırıcı ~9 piksel/mm altında çizgiyi bulamıyor ve monitörde hız yazısı yok.
+
+Yapılan: EKG kırpıntısı 2300 piksele büyütülüp hafifçe keskinleştiriliyor (doğrusal süzgeç; orijinal dosya değişmez), hız yazısı yoksa 25 mm/sn varsayılıp bildiriliyor, çözünürlüğe göre ne ölçüleceği sınırlanıyor.
+
+Benzetim: yer gerçeği bilinen 18 fotoğraf (12 ekran, 6 kâğıt) EKG bölgesi verilen genişliğe küçültüldü, yumuşak odak + gürültü + JPEG 60 eklendi. Sunucudaki yolun aynısı çalıştırıldı.
+
+| EKG genişliği (piksel) | Sonuç verdi | Kalp hızı ±5/dk | Ölçüm kipi | PR ±20 ms | QRS ±15 ms | QT ±30 ms | Sayısallaştırma |
+|---|---|---|---|---|---|---|---|
+| 650 | 16/18 (2'si "okunamadı" diye reddedildi) | **16/16** | yalnızca hız | - | - | - | 2,4 sn |
+| 950 | 18/18 | **18/18** | yalnızca hız | - | - | - | 2,4 sn |
+| 1300 | 18/18 | **18/18** | yalnızca hız | - | - | - | 2,4 sn |
+| 1700 | 18/18 | **18/18** | 16 yalnızca hız, 2 orta | 2/2 | 0/2 | 1/1 | 2,4 sn |
+| 2200 | 18/18 | **18/18** | orta (QRS yaklaşık) | 18/18 | 3/18 | 11/14 | 2,2 sn |
+
+Gözlük fotoğrafında EKG en çok 1080 piksel genişliğinde olabilir: tablonun 950-1300 satırları. Toplam: sonuç verilen 88 ölçümün 88'inde kalp hızı ±5 içinde, 10/dk'dan büyük hata yok.
+
+- Kalp hızı (medyan RR) her çözünürlükte doğru; aralıklar ancak yüksek çözünürlükte ölçülebiliyor.
+- Bulanık orta çözünürlükte QRS medyan **+18 ms** geniş ölçülüyor (çeyrekler +16 / +21). Bu yüzden 9 piksel/mm altında "geniş QRS" eşiği 140 ms ve QRS "yaklaşık" işaretli.
+- 6 piksel/mm altında yalnızca kalp hızı ve RR düzeni verilir; sınıflandırma modeli ve morfoloji bulguları çalıştırılmaz.
+- Büyütmeden önce aynı testte (950 piksel) kalp hızı ±5 oranı %72, 650 pikselde %35 idi.
+
+Gerçek gözlük çekimleri (sunucu başlatılmadan, aynı kod yoluyla):
+
+| Çekim | Önce | Şimdi |
+|---|---|---|
+| Dizüstü ekranında 12 derivasyon, DAT fotoğrafı 1080×1440 (kırpıntı 1080×902, 4,1 piksel/mm) | "Kâğıt hızı okunamadı" (analiz 12,4 sn, soğuk) | "Kalp hızı yaklaşık 83, ritim düzenli. Kâğıt hızı yirmi beş varsayıldı. Ayrıntılı ölçüm için yaklaşın." Sayısallaştırma + ölçüm 2,7 sn (yazı okuma hariç; o en çok 1,6 sn ve koşut). 83 değeri fotoğrafta gözle sayımla uyumlu (80-90), dijital referansı yok |
+| Uzaktan video karesi 720×1280 (kırpıntı 678×276) | "EKG çizgisi bulunamadı" | Reddediliyor: "Çok uzak. Biraz yaklaşın." İlk denemede bu kareden "64, düzensiz" gibi uydurma bir sonuç çıkmıştı; kapsama ve düzensizlik sınırları bunun için eklendi |
+| Holter raporu sayfası (trend grafiği + ritim şeritleri) | "EKG çizgisi bulunamadı" | Hâlâ okunamıyor: 12 derivasyonlu EKG değil, desteklenmiyor |
+
+**Doğrulanmayanlar:** yeni sürüm gerçek gözlükle canlı denenmedi (sunucu yeniden başlatılmadı). Benzetimdeki bulanıklık gerçek gözlük optiğinin ölçümü değil, tahminidir. Monitör parlaması ve moiré benzetimde yok. Yüksek çözünürlüklü fotoğraf (`Camera.photo`) gerçek cihazda denenmedi.
+
+```powershell
+cd C:\AI\glass-stream\healthvision\training; ..\.venv\Scripts\python.exe eval_lowres.py --n 18
+```
+
 ## 5. EKG bulguları (PTB-XL, kâğıt düzeni, test yarısı)
 
 | Model bulgusu | Duyarlılık | Özgüllük | Durum |
@@ -128,7 +166,7 @@ Sıfır gözlenmesi sıfır olasılık demek değildir; fotoğrafta %95 güvenle
 | Görsel mükerrer denetimi | Aynı antetli farklı tahlil atlanabilirdi | Tahlilde karar okunan değerlere bırakıldı |
 | `250.000` referansı | Normal trombosit "yüksek" | Referans da olabilirlik sınırıyla okunuyor |
 
-## 8. Otomatik testler: 59/59
+## 8. Otomatik testler: 71/71
 
 ```powershell
 cd C:\AI\glass-stream\healthvision\server; ..\.venv\Scripts\python.exe -m pytest tests -q

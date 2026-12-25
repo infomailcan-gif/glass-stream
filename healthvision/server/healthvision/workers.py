@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from dataclasses import asdict
 
 import cv2
@@ -12,14 +13,23 @@ from .imaging import crop, decode, encode_jpeg, find_quad, rotate, warp_quad
 
 def release_memory() -> None:
     """Sayisallastirma tepe noktasinda ~4 GB RAM kullaniyor; is bitince isletim sistemine geri ver."""
-    import ctypes
     import gc
 
-    gc.collect()
-    k = ctypes.windll.kernel32
-    k.GetCurrentProcess.restype = ctypes.c_void_p
-    k.SetProcessWorkingSetSize.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_size_t]
-    k.SetProcessWorkingSetSize(k.GetCurrentProcess(), ctypes.c_size_t(-1).value, ctypes.c_size_t(-1).value)
+    gc.collect()  # calisma kumesi BUDANMAZ: budaninca sonraki analiz sayfalari diskten geri okuyordu
+
+
+def upscale_small(img: np.ndarray, target: int = 2300, max_scale: float = 4.0, sharpen: float = 0.5) -> tuple[np.ndarray, float]:
+    """Gozluk cekiminde EKG kucuk kalir (3-4 px/mm); sayisallastirici o olcekte cizgiyi bulamiyor.
+
+    Kirpinti hedef boya buyutulur ve hafifce keskinlestirilir (dogrusal suzgec; uretken degil, orijinal
+    dosya degismeden saklanir). Olcum: training/eval_lowres.py (950 px: kalp hizi +-5 %72 -> %100).
+    """
+    s = min(max_scale, target / max(img.shape[:2]))
+    if s <= 1.15:
+        return img, 1.0
+    img = cv2.resize(img, None, fx=s, fy=s, interpolation=cv2.INTER_CUBIC)
+    blur = cv2.GaussianBlur(img, (0, 0), max(1.0, s / 2))
+    return cv2.addWeighted(img, 1 + sharpen, blur, -sharpen, 0), s
 
 
 class OcrService:
@@ -44,13 +54,16 @@ class OcrService:
             img = crop(img, box, pad=0.05)
         k = 2200 / max(img.shape[:2])  # kenar yazisi icin yeterli
         img = cv2.resize(img, None, fx=k, fy=k, interpolation=cv2.INTER_AREA) if k < 1 else img
-        page, words, _ = self._upright(img)
+        t0 = time.perf_counter()
+        page, words, _ = self._upright(img, allow_rotate=False)
         text = lambda ws: ["  ".join(w.text for w in r) for r in group_rows([w for w in ws if w.score > 0.5])]  # noqa: E731
         out = text(words)
         if read_calibration(out)["speed"] is None:
             # Hiz yazisi en kucuk yazidir ve kenarlardadir: alt ve ust seritleri buyutup yeniden oku
             h, w = page.shape[:2]
             for strip in (page[int(0.8 * h):], page[: int(0.22 * h)]):
+                if time.perf_counter() - t0 > 1.6:
+                    break  # EKG analizini yazi okuma bekletmesin
                 k = min(3.0, 3600 / w)
                 if k > 1.15:
                     out += text(self.eng.read(cv2.resize(strip, None, fx=k, fy=k, interpolation=cv2.INTER_CUBIC)))
@@ -58,13 +71,18 @@ class OcrService:
                     break
         return out
 
-    def _upright(self, img: np.ndarray) -> tuple[np.ndarray, list, int]:
+    def warm(self) -> None:
+        im = np.full((96, 520, 3), 255, np.uint8)
+        cv2.putText(im, "25 mm/s 10 mm/mV", (12, 62), cv2.FONT_HERSHEY_SIMPLEX, 1.2, (0, 0, 0), 2)
+        self.eng.read(im)
+
+    def _upright(self, img: np.ndarray, allow_rotate: bool = True) -> tuple[np.ndarray, list, int]:
         """Sayfayi dik konuma getir. Dikey kutular cogunluktaysa 90/270, guven dusukse 180 denenir."""
         words = self.eng.read(img)
         long_ = [w for w in words if len(w.text) >= 4]
         tall = np.mean([w.box[3] - w.box[1] > 1.5 * (w.box[2] - w.box[0]) for w in long_]) if long_ else 0.0
         conf = float(np.mean([w.score for w in words])) if words else 0.0
-        if tall < 0.5 and conf > 0.75:
+        if not allow_rotate or (tall < 0.5 and conf > 0.75):
             return img, words, 0
         best = (conf * len(words) * (0.3 if tall >= 0.5 else 1.0), img, words, 0)
         for k in (1, 3) if tall >= 0.5 else (2,):
@@ -140,15 +158,24 @@ class EcgService:
         self.dz = Digitizer(device)
         self.clf = Classifier("cpu")  # ~0,3 sn; VRAM LLM'e kalsin
 
+    def warm(self) -> None:
+        self.dz.warm()
+        self.clf.predict(np.zeros((12, 5000), np.float32))
+        self.clf.predict(np.zeros((1, 5000), np.float32))
+
     def digitize(self, rid: str, data: bytes, box) -> dict:
         """Fotograftan sinyal cikar."""
         img = decode(data)
         if box is not None:
             img = crop(img, box, pad=0.04)  # perspektifi sayisallastirici kendi izgarasindan duzeltir
+        src = [img.shape[1], img.shape[0]]
+        img, up = upscale_small(img)
         d = self.dz.run(img)
         release_memory()
+        native = round(d.px_per_mm[0] / up, 2) if d.px_per_mm[0] else 0.0  # cekimdeki gercek cozunurluk
         return {"ms": d.ms, "device": d.device, "layout": d.layout, "aligned": encode_jpeg(d.aligned), "rows": d.rows, "segments": [asdict(s) for s in d.segments],
-                "meta": {"layout": d.layout, "layout_cost": d.layout_cost, "coverage": d.coverage, "issues": d.issues, "px_per_mm": d.px_per_mm}}
+                "meta": {"layout": d.layout, "layout_cost": d.layout_cost, "coverage": d.coverage, "issues": d.issues, "px_per_mm": d.px_per_mm,
+                         "upscale": round(up, 2), "source_px": src, "native_px_per_mm": native}}
 
     def analyze(self, rows: np.ndarray, segments: list[dict], meta: dict, lines: list[str], confirmed: dict | None = None) -> dict:
         from .ecg.digitizer import Digital, Segment
@@ -156,7 +183,7 @@ class EcgService:
 
         d = Digital(rows, [Segment(**s) for s in segments], meta["layout"], meta["layout_cost"], tuple(meta["px_per_mm"]), np.zeros((1, 1, 3), np.uint8),
                     meta["coverage"], meta.get("ms", 0), meta.get("device", ""), 0, list(meta["issues"]))
-        out = analyze(d, lines, self.clf, confirmed)
+        out = analyze(d, lines, self.clf, confirmed, assume=bool(meta.get("assume_calibration")), native_px_mm=meta.get("native_px_per_mm"))
         if "_segments" in out:
             out["_segments"] = [asdict(s) for s in out["_segments"]]
         return out

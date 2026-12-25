@@ -34,6 +34,18 @@ final class GlassCamera {
   @ObservationIgnored private var photoWaiter: CheckedContinuation<Data?, Never>?
   @ObservationIgnored private var userStopped = true
   @ObservationIgnored private var restarts = 0
+  @ObservationIgnored private var photoGen = 0
+  @ObservationIgnored private var photoWired = false
+  @ObservationIgnored private var photoState: PhotoState = .stopped
+  @ObservationIgnored private var hiResFailed = false
+
+  /// Deneysel yuksek cozunurluklu fotograf (Ayarlar > Gozluk)
+  var hiRes = UserDefaults.standard.bool(forKey: "hiResPhoto") {
+    didSet {
+      UserDefaults.standard.set(hiRes, forKey: "hiResPhoto")
+      hiResFailed = false
+    }
+  }
 
   init(wearables: any WearablesInterface) {
     self.wearables = wearables
@@ -134,6 +146,9 @@ final class GlassCamera {
     camera?.stop()
     camera = nil
     stream = nil
+    photoWired = false
+    photoState = .stopped
+    hiResFailed = false
     deliver(nil)
     session?.stop()
     running = false
@@ -229,22 +244,67 @@ final class GlassCamera {
   /// Resmi DAT fotografi. Akis acik kalir; SDK bu sirada kare hizini gecici olarak dusurur.
   func photo(timeout: Double = 5) async -> Data? {
     guard let stream, streamState == .streaming, photoWaiter == nil else { return nil }
+    if hiRes, !hiResFailed, let cam = camera {
+      if let d = await hiResPhoto(cam) { return d }
+      hiResFailed = true  // bu oturumda yeniden deneme; akis fotografina don
+      guard streamState == .streaming, photoWaiter == nil else { return nil }
+    }
     return await withCheckedContinuation { (c: CheckedContinuation<Data?, Never>) in
       photoWaiter = c
       guard stream.capturePhoto(format: .jpeg) else {
         deliver(nil)
         return
       }
-      Task { [weak self] in
-        try? await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
-        self?.deliver(nil)
-      }
+      expire(after: timeout)
+    }
+  }
+
+  /// DENEYSEL: SDK'nin ayri fotograf yolu (Camera.photo) akis fotografindan (1080x1440) buyuk goruntu
+  /// verebilir. Imzalar SDK 1.0.1 arayuzunden alindi, gercek gozlukte DENENMEDI; sonuc gelmezse
+  /// oturum boyunca kapatilir.
+  private func hiResPhoto(_ cam: MWDATCamera.Camera, timeout: Double = 6) async -> Data? {
+    let p = cam.photo
+    if !photoWired {
+      photoWired = true
+      p.photoDataPublisher.listen { [weak self] d in
+        let data = d.imageData
+        Task { @MainActor in self?.deliver(data) }
+      }.store(in: streamBag)
+      p.errorPublisher.listen { [weak self] _ in
+        Task { @MainActor in self?.deliver(nil) }
+      }.store(in: streamBag)
+      p.statePublisher.listen { [weak self] s in
+        Task { @MainActor in self?.photoState = s }
+      }.store(in: streamBag)
+      p.start()
+    }
+    var waited = 0
+    while photoState != .started, waited < 20 {
+      try? await Task.sleep(nanoseconds: 100_000_000)
+      waited += 1
+    }
+    guard photoState == .started, photoWaiter == nil else { return nil }
+    return await withCheckedContinuation { (c: CheckedContinuation<Data?, Never>) in
+      photoWaiter = c
+      p.capturePhoto(resolution: .large, quality: .high)
+      expire(after: timeout)
+    }
+  }
+
+  /// Zaman asimi yalnizca KENDI istegini kapatir (onceki istegin sayaci sonrakini iptal etmesin)
+  private func expire(after seconds: Double) {
+    photoGen += 1
+    let g = photoGen
+    Task { [weak self] in
+      try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+      if self?.photoGen == g { self?.deliver(nil) }
     }
   }
 
   private func deliver(_ d: Data?) {
     guard let w = photoWaiter else { return }
     photoWaiter = nil
+    photoGen += 1
     w.resume(returning: d)
   }
 }

@@ -17,6 +17,7 @@ import numpy as np
 from . import __version__, explain
 from .archive import Archive
 from .capture import Capture
+from .config import settings
 from .imaging import adaptive_contrast, assess, crop, decode, encode_jpeg
 from .worker import Worker, WorkerError
 
@@ -64,7 +65,7 @@ class Pipeline:
                 rec = self._process(cap)
                 rec["analysis_ms"] = int((time.perf_counter() - t0) * 1000)
                 self.last_ms[rec["kind"]] = rec["analysis_ms"]
-                dup = self._same_content(rec)
+                dup = None if rec.get("upgrade_of") else self._same_content(rec)  # yaklasinca yeniden cekim mukerrer sayilmaz
                 if dup:
                     self.ar.delete(rec["id"], "mukerrer")
                     self.emit("duplicate", {"capture": cap.id, "record": dup})
@@ -85,9 +86,11 @@ class Pipeline:
             raise ValueError("goruntu cozulemedi")
         self.ar.put_file(cap.id, "original.jpg", cap.data)
         q = cap.quality or assess(crop(img, cap.box) if cap.box else img)
-        rec = {"id": cap.id, "kind": cap.cls, "subtype": None, "created": cap.time, "status": "ok", "archived": False, "source": cap.source, "note": cap.meta.get("note"),
+        rec = {"id": cap.id, "kind": cap.cls, "subtype": None, "created": cap.time, "status": "ok", "archived": False, "source": cap.source, "note": cap.meta.get("note"), "timing": dict(cap.meta.get("timing") or {}),
                "width": img.shape[1], "height": img.shape[0], "detect_conf": round(cap.conf, 3), "box": cap.box, "quality": q.dict(), "quality_label": quality_label(q.score),
                "model": MODEL_VERSIONS[cap.cls], "experimental": True, "user_verified": False, "physician_verified": False}
+        if cap.cls == "ecg" and cap.meta.get("recheck"):
+            rec["upgrade_of"] = cap.meta["recheck"]  # sinirli okunan EKG'ye yaklasilinca yapilan yeniden cekim
         self.emit("analyzing", {"capture": cap.id, "cls": cap.cls})
         if cap.cls == "ecg":
             self._ecg(rec, cap, img)
@@ -100,15 +103,20 @@ class Pipeline:
         box: dict = {}
 
         def read() -> None:
+            t_ocr = time.perf_counter()
             try:
                 box["lines"] = self.ocr.call("lines", cap.data, cap.box, timeout=90)
             except WorkerError as e:
                 box["lines"], box["ocr_error"] = [], str(e)
+            box["ocr_ms"] = int((time.perf_counter() - t_ocr) * 1000)
 
         t = threading.Thread(target=read, daemon=True)
         t.start()
+        t_dig = time.perf_counter()
         dig = self.ecg.call("digitize", cap.id, cap.data, cap.box, timeout=180)
+        rec["timing"]["digitize_ms"] = int((time.perf_counter() - t_dig) * 1000)
         t.join()
+        rec["timing"]["ocr_ms"] = box.get("ocr_ms")
         self.ar.put_file(cap.id, "corrected.jpg", dig["aligned"])
         self._save_signal(cap.id, dig["rows"], dig["segments"])
         meta = {**dig["meta"], "ms": dig["ms"], "device": dig["device"]}
@@ -117,7 +125,8 @@ class Pipeline:
 
     def finish_ecg(self, rec: dict, rows: np.ndarray, confirmed: dict | None) -> None:
         """Olcum + siniflandirma + aciklama. Kalibrasyon onayindan sonra da cagrilir."""
-        e = self.ecg.call("analyze", rows, rec["segments"], rec["signal_meta"], rec["text"].splitlines(), confirmed, timeout=90)
+        meta = {**rec["signal_meta"], "assume_calibration": settings.assume_standard_calibration}
+        e = self.ecg.call("analyze", rows, rec["segments"], meta, rec["text"].splitlines(), confirmed, timeout=90)
         cal_rows, cal_segs = e.pop("_rows", None), e.pop("_segments", None)
         if cal_rows is not None:
             self._export_signal(rec["id"], cal_rows, cal_segs)

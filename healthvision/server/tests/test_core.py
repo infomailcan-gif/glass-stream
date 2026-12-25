@@ -165,6 +165,64 @@ def test_unverified_grid_gives_no_numbers():
     assert r["status"] == "insufficient" and r["measures"] is None
 
 
+def test_monitor_mode_assumes_standard_speed_and_says_so():
+    from healthvision.ecg.pipeline import analyze
+
+    d = _digital(synth_ecg(72).astype(np.float32))
+    r = analyze(d, ["Hasta adı"], assume=True)
+    assert r["status"] == "ok" and r["calibration"]["source"] == "assumed" and "calibration_assumed" in r["issues"] and abs(r["measures"]["hr"] - 72) < 1.5
+    # Kazanc varsayilmaz: genlik / ST / voltaj bulgusu uretilmez; guvenilirlik "yuksek" olamaz
+    assert r["measures"]["leads"] == {} and not any(f["key"].startswith("ST_") or f["key"] == "VOLT" for f in r["findings"]) and r["reliability"] != "high"
+    said = explain.say_result({"kind": "ecg", "ecg": r}, "detailed")
+    assert "varsayıldı" in said and "72" in said and "VARSAYILDI" in str(explain.ecg_explanation(r))
+    assert analyze(d, ["25 mm/sn", "50 mm/sn"], assume=True)["status"] == "needs_calibration"  # celiskili yazi: varsayim yok
+
+
+def test_low_resolution_gives_only_rate_and_regularity():
+    from healthvision.ecg.pipeline import analyze
+
+    x = synth_ecg(72).astype(np.float32)
+    assert analyze(_digital(x), ["25 mm/sn 10 mm/mV"], native_px_mm=9.5)["limited"] is False
+    r = analyze(_digital(x), ["25 mm/sn 10 mm/mV"], native_px_mm=3.8)
+    m = r["measures"]
+    assert r["status"] == "ok" and r["limited"] and "low_resolution" in r["issues"] and abs(m["hr"] - 72) < 2
+    assert m["pr_ms"] is None and m["qrs_ms"] is None and m["qt_ms"] is None and m["axis_deg"] is None
+    assert r["reliability"] == "low" and all(f["key"] in ("TACHY", "BRADY", "IRREG") for f in r["findings"])
+    said = explain.say_result({"kind": "ecg", "ecg": r}, "detailed")
+    assert "yaklaşık 72" in said and "yaklaşın" in said and "QRS" not in said
+    assert "değerlendirmesi yapılmadı" in str(explain.ecg_explanation(r))
+
+
+def test_medium_resolution_raises_wide_qrs_threshold():
+    """Bulanik / orta cozunurluklu cekimde QRS ~18 ms genis olculur: yanlis 'genis QRS' uyarisi verilmez."""
+    from healthvision.ecg.measure import Measures
+    from healthvision.ecg.pipeline import analyze, rule_findings
+
+    m = Measures(hr=70, qrs_ms=128, beats=8)
+    assert any(f["key"] == "WIDE_QRS" for f in rule_findings(m)) and not any(f["key"] == "WIDE_QRS" for f in rule_findings(m, 140))
+    r = analyze(_digital(synth_ecg(72).astype(np.float32)), ["25 mm/sn 10 mm/mV"], native_px_mm=7.5)
+    assert r["status"] == "ok" and not r["limited"] and ("qrs_approximate" in r["issues"]) == bool(r["measures"]["qrs_ms"])
+
+
+def test_robust_rate_ignores_a_missed_beat():
+    from healthvision.ecg.pipeline import robust_rate
+
+    t = list(np.arange(0, 8, 0.8))
+    del t[4]  # bir atim kacti: ortalama RR bozulur, medyan bozulmaz
+    hr, cv = robust_rate(t)
+    assert abs(hr - 75) < 0.5 and cv < 0.05
+
+
+def test_small_ecg_crop_is_upscaled():
+    from healthvision.workers import upscale_small
+
+    small, big = np.zeros((300, 900, 3), np.uint8), np.zeros((1500, 2200, 3), np.uint8)
+    up, s = upscale_small(small)
+    assert abs(s - 2300 / 900) < 0.01 and abs(max(up.shape[:2]) - 2300) <= 1
+    same, s2 = upscale_small(big)
+    assert s2 == 1.0 and same is big
+
+
 def test_single_lead_gets_no_twelve_lead_findings():
     from healthvision.ecg.pipeline import analyze
 
@@ -262,6 +320,83 @@ def test_good_photo_is_used():
     r.show(page(1), 1.0)
     assert r.e.on_photo(r.e.pending[0], b"photo", big, Detection("lab", 0.9, (0, 0, 1, 1)))
     assert r.caps[0].source == "dat_photo" and r.caps[0].data == b"photo"
+
+
+def test_photo_without_document_is_retaken_once():
+    r, big = Rig(photo=True), cv2.resize(page(1), None, fx=2, fy=2)
+    r.show(page(1), 1.0)
+    cid = r.e.pending[0]
+    assert r.e.on_photo(cid, b"miss", None, None)
+    assert not r.caps and r.e.pending and r.e.pending[0] == cid  # ikinci foto istendi
+    assert r.e.on_photo(cid, b"sharp", big, Detection("lab", 0.9, (0, 0, 1, 1)))
+    assert r.caps[0].source == "dat_photo" and r.caps[0].data == b"sharp" and "note" not in r.caps[0].meta
+
+
+def test_soft_photo_still_beats_video_frame():
+    r, blur = Rig(photo=True), cv2.GaussianBlur(cv2.resize(page(1), None, fx=2, fy=2), (0, 0), 22)
+    r.show(page(1), 1.0)
+    r.e.on_photo(r.e.pending[0], b"p1", blur, Detection("lab", 0.9, (0, 0, 1, 1)))
+    assert r.caps[0].source == "dat_photo" and r.caps[0].data == b"p1"
+    r2 = Rig(photo=True)  # fotografta belge yoksa (iki kez) video karesine duser
+    r2.show(page(1), 1.0)
+    c2 = r2.e.pending[0]
+    r2.e.on_photo(c2, b"x", None, None)
+    r2.e.on_photo(c2, b"x", None, None)
+    assert r2.caps[0].source == "video_frame" and r2.caps[0].meta["note"] == "foto_yetersiz"
+
+
+def test_limited_ecg_is_recaptured_only_when_closer():
+    """Uzaktan yalnizca hizi okunan EKG: ayni uzaklikta yeniden cekilmez, yaklasinca cekilir (yeni anons olmadan)."""
+    r, doc = Rig(), page(1)
+
+    def show(k, sec):
+        im = np.full((1280, 1800, 3), 90, np.uint8)
+        box = (0.5 - k / 2, 0.5 - k / 2, 0.5 + k / 2, 0.5 + k / 2)
+        x0, y0, x1, y1 = int(box[0] * 1800), int(box[1] * 1280), int(box[2] * 1800), int(box[3] * 1280)
+        im[y0:y1, x0:x1] = cv2.resize(doc, (x1 - x0, y1 - y0))
+        for _ in range(int(sec * 8)):
+            r.t += 0.125
+            r.e.on_frame(b"x", im, [Detection("ecg", 0.9, box)])
+
+    show(0.5, 2)
+    assert len(r.caps) == 1
+    r.e.allow_upgrade(r.caps[0].id)
+    show(0.5, 4)
+    assert len(r.caps) == 1
+    show(0.8, 3)
+    assert len(r.caps) == 2 and r.caps[1].meta.get("recheck") == r.caps[0].id and r.events.count("detected") == 1
+
+
+def test_tiny_ecg_is_not_analysed_but_asks_to_come_closer():
+    r, small = Rig(photo=True), cv2.resize(page(1), (500, 360))  # 0,18 MP: kalp hizi bile guvenilmez
+    r.show(page(1), 1.0, cls="ecg")
+    r.e.on_photo(r.e.pending[0], b"p", small, Detection("ecg", 0.9, (0, 0, 1, 1)))
+    assert not r.caps and "too_far" in r.events and r.e.latched is None
+    r.show(page(1), 1.0, cls="ecg")  # kisa bekleme: hemen yeniden cekmez
+    assert not r.caps and r.e.pending is None
+
+
+def test_low_resolution_garbage_is_refused():
+    """Parcali cizgi ya da dagilmis atimlar dusuk cozunurlukte sayi uretmez (gercek uzak cekimde 'duzensiz, 64' cikiyordu)."""
+    from healthvision.ecg.digitizer import Digital, Segment
+    from healthvision.ecg.pipeline import analyze
+
+    x = synth_ecg(72).astype(np.float32)
+    d = Digital(x, [Segment("II", 0, 0, 10, True)], "x", 0.1, (10, 10), np.zeros((1, 1, 3), np.uint8), 0.54, 1, "cpu", 2000, [])
+    assert analyze(d, [], assume=True, native_px_mm=3.6)["status"] == "insufficient"
+    assert analyze(_digital(x), [], assume=True, native_px_mm=3.6)["status"] == "ok"
+
+
+def test_hold_delays_recapture_after_failed_read():
+    r = Rig()
+    r.show(page(1), 2, cls="ecg")
+    assert len(r.caps) == 1
+    r.e.forget(r.caps[0].id)
+    r.e.hold(3.0)
+    r.show(page(1), 2, cls="ecg")
+    assert len(r.caps) == 1  # bekleme suresinde yeniden cekmez
+    r.show(page(1), 3, cls="ecg")
+    assert len(r.caps) == 2
 
 
 def test_fingerprint_separates_same_template_different_values():

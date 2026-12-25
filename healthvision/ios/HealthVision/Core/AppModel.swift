@@ -34,6 +34,7 @@ final class AppModel {
   var records: [Record] = []
   var alert: String?
   var opened: Record?  // sonuc gelince acilan kart
+  var lastResult: Record?  // tarama sirasinda gelen son sonuc (ekrani kapatmadan gosterilir)
   var speechDetail = "detailed"
 
   // Asistan
@@ -133,6 +134,7 @@ final class AppModel {
     scanStarted = Date()
     live = LiveState()
     lastPhoto = nil
+    lastResult = nil
     phase = nil
     let f = FrameLink(server)
     f.onConnection = { [weak self] on in Task { @MainActor in self?.frameOnline = on } }
@@ -176,13 +178,23 @@ final class AppModel {
       do {
         let rec = try JSONDecoder().decode(Record.self, from: rd)
         upsert(rec)
-        if o["update"] as? Bool != true {
+        if o["retry"] as? Bool == true {
+          let note = "Okunamadı, yeniden deneniyor"  // sunucu ayni belgeyi sessizce yeniden cekecek
+          phase = note
+          Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 6_000_000_000)
+            if self?.phase == note { self?.phase = nil }
+          }
+        } else if o["update"] as? Bool != true {
           phase = nil
-          opened = rec
           focus = rec
+          // Vizitte tarama ekrani kapanmasin: sonuc canli gorunumun altinda kart olarak gosterilir
+          if scanning { lastResult = rec } else { opened = rec }
         }
       } catch { NSLog("[kayit] cozulemedi: \(error)") }
-    case "hv_deleted": records.removeAll { $0.id == o["id"] as? String }
+    case "hv_deleted":
+      records.removeAll { $0.id == o["id"] as? String }
+      if lastResult?.id == o["id"] as? String { lastResult = nil }
     case "hv_answer": handleAnswer(o)
     default: break
     }
@@ -208,6 +220,7 @@ final class AppModel {
     case "detected": phase = "Belge algılandı"
     case "captured": phase = "Görüntü alındı"
     case "analyzing": phase = o["cls"] as? String == "ecg" ? "EKG analiz ediliyor" : "Değerler okunuyor"
+    case "too_far": phase = nil  // cok uzak: cekim iptal edildi, tarama suruyor
     case "duplicate":
       phase = nil
       speaker.show("Bu belge daha önce tarandı; yeni kayıt açılmadı.")

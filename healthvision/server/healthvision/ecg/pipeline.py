@@ -1,7 +1,12 @@
 """ECG Analysis Service: fotograf -> kalibrasyon -> sinyal -> olcum -> siniflandirma -> karsilastirma.
 
 Guvenlik kurallari:
-  * Kagit hizi / kazanc okunamadiysa SAYISAL OLCUM URETILMEZ (kullanici onaylayabilir).
+  * Kagit hizi okunamadiysa: `assume` kapaliysa SAYISAL OLCUM URETILMEZ (kullanici onaylayabilir).
+    `assume` aciksa (monitorden okuma; ayar: assume_standard_calibration) standart 25 mm/sn varsayilir,
+    sonuc "calibration_assumed" ile isaretlenir ve sesli / yazili olarak soylenir. Kazanc ASLA varsayilmaz:
+    kazanc okunamadiysa genlik ve ST olcumu yapilmaz.
+  * Cekim cozunurlugu dusukse (LOWRES_PX_MM) yalnizca kalp hizi ve RR duzeni verilir; aralik, aks,
+    siniflandirma modeli ve morfoloji bulgusu uretilmez.
   * Tek ya da eksik derivasyonda 12 derivasyon gerektiren bulgu raporlanmaz.
   * Cihazin kendi bastigi degerler ve yorumu ayri alanda tutulur, bizimkiyle karistirilmaz.
   * Sonuc hicbir zaman "normal" ya da "hastalik yok" demez.
@@ -95,8 +100,11 @@ def recalibrate(rows: np.ndarray, segments: list, speed: float, gain: float):
 
 
 # ---------------------------------------------------------------- kurallar
-def rule_findings(m: Measures) -> list[dict]:
-    """Olcume dayali, aciklanabilir bulgular. Duyarlilik/ozgulluk: docs/TEST_RAPORU.md"""
+def rule_findings(m: Measures, qrs_wide: int = 120) -> list[dict]:
+    """Olcume dayali, aciklanabilir bulgular. Duyarlilik/ozgulluk: docs/TEST_RAPORU.md
+
+    qrs_wide: orta cozunurlukte bulaniklik QRS'i ~18 ms genis olcturuyor (eval_lowres.py); esik yukseltilir.
+    """
     f: list[dict] = []
     add = lambda key, name, why, group: f.append({"key": key, "name": name, "reason": why, "group": group, "source": "measurement"})  # noqa: E731
     if m.hr:
@@ -111,10 +119,10 @@ def rule_findings(m: Measures) -> list[dict]:
             "Beklenenden kısa RR aralığı", "rhythm")
     if m.pr_ms and m.pr_ms > 205 and (m.rr_cv or 0) < 0.12:
         add("LONG_PR", "Uzamış PR aralığı (birinci derece AV blok ile uyumlu olabilir)", f"PR {m.pr_ms} ms", "conduction")
-    if m.qrs_ms and m.qrs_ms >= 120:
-        add("WIDE_QRS", "Geniş QRS", f"QRS {m.qrs_ms} ms", "conduction")
+    if m.qrs_ms and m.qrs_ms >= qrs_wide:
+        add("WIDE_QRS", "Geniş QRS", f"QRS {m.qrs_ms} ms" + (" (orta çözünürlük: ölçüm 15-25 ms geniş çıkabilir)" if qrs_wide > 120 else ""), "conduction")
     q = m.qtc_fridericia
-    if q and m.qrs_ms and m.qrs_ms < 120 and q >= 480:
+    if q and m.qrs_ms and m.qrs_ms < qrs_wide and q >= 480:
         add("LONG_QTC", "QTc uzaması olasılığı", f"QTc (Fridericia) {q} ms", "repolarization")
     if m.axis_deg is not None:
         if m.axis_deg < -30:
@@ -171,8 +179,27 @@ def compare(m: Measures, model: dict, device: dict) -> list[dict]:
     return notes
 
 
-def analyze(digital, lines: list[str], classifier=None, confirmed: dict | None = None) -> dict:
-    """digital: digitizer.Digital. confirmed: kullanicinin onayladigi {'speed','gain'}."""
+LOWRES_PX_MM = 6.0  # cekimde mm basina bundan az piksel varsa aralik olcumu guvenilmez (training/eval_lowres.py)
+SHARP_PX_MM = 9.0  # bunun altinda (orta cozunurluk) QRS suresi yaklasik kabul edilir
+
+
+def robust_rate(r_times: list[float]) -> tuple[float | None, float | None]:
+    """Medyan RR'den hiz ve MAD'den duzensizlik: dusuk cozunurlukte kacan / fazladan atimdan etkilenmez."""
+    rr = np.diff(np.asarray(r_times, float))
+    rr = rr[rr > 0.2]
+    if len(rr) < 3:
+        return None, None
+    med = float(np.median(rr))
+    hr = 60.0 / med
+    return (round(hr, 1) if 25 <= hr <= 250 else None), round(1.4826 * float(np.median(np.abs(rr - med))) / med, 3)
+
+
+def analyze(digital, lines: list[str], classifier=None, confirmed: dict | None = None, assume: bool = False, native_px_mm: float | None = None) -> dict:
+    """digital: digitizer.Digital. confirmed: kullanicinin onayladigi {'speed','gain'}.
+
+    assume: hiz yazisi okunamadiysa (monitorden okuma) standart 25 mm/sn varsay ve bunu ACIKCA isaretle.
+    native_px_mm: cekimdeki gercek cozunurluk; dusukse yalnizca kalp hizi ve ritim duzeni verilir.
+    """
     cal = read_calibration(lines)
     if confirmed:
         cal = {"speed": float(confirmed["speed"]), "gain": float(confirmed["gain"]), "source": "user", "conflict": False}
@@ -188,30 +215,52 @@ def analyze(digital, lines: list[str], classifier=None, confirmed: dict | None =
     if cal["speed"] is None and not cal["conflict"] and (v := speed_from_device_rate(digital.rows, digital.segments, device["values"].get("hr"))):
         cal.update(speed=v, source="device_rate")
     if cal["speed"] is None:
-        out["issues"].append("calibration_unknown")
-        return {**out, "status": "needs_calibration", "measures": None, "findings": [],
-                "message": "Kâğıt hızı okunamadı; sayısal ölçüm üretilmedi. Kâğıttaki değeri (çoğunlukla 25 mm/sn, 10 mm/mV) onaylayın."}
+        if not assume or cal["conflict"]:
+            out["issues"].append("calibration_unknown")
+            return {**out, "status": "needs_calibration", "measures": None, "findings": [],
+                    "message": "Kâğıt hızı okunamadı; sayısal ölçüm üretilmedi. Kâğıttaki değeri (çoğunlukla 25 mm/sn, 10 mm/mV) onaylayın."}
+        cal.update(speed=25.0, source="assumed")  # kazanc varsayilmaz: genlik / ST olcumu yapilmaz
+        out["issues"].append("calibration_assumed")
+    assumed = cal["source"] == "assumed"
+    limited = bool(native_px_mm) and native_px_mm < LOWRES_PX_MM
     gain_ok = cal["gain"] is not None
     rows, segs = recalibrate(digital.rows, digital.segments, cal["speed"], cal["gain"] or 10.0)
     m = measure(rows, segs)
     if not gain_ok:  # genlik olcumleri guvenilmez
         out["issues"].append("gain_unknown")
         m.leads = {}
+    if limited:
+        # Dusuk cozunurluk: QRS / QT sinirlari piksel boyutunun altinda; yalnizca hiz ve ritim duzeni verilir
+        out["issues"].append("low_resolution")
+        hr, cv = robust_rate(m.r_times)
+        m = replace(m, hr=hr, rr_ms=round(60000 / hr) if hr else None, rr_cv=cv, pr_ms=None, qrs_ms=None, qt_ms=None, qtc_bazett=None, qtc_fridericia=None,
+                    axis_deg=None, p_present=None, premature=0, premature_wide=0, leads={})
     if m.quality < 0.6:
         out["issues"].append("low_signal_quality")
-    if m.beats < 3:
-        return {**out, "status": "insufficient", "message": "Yeterli sayıda kalp atımı seçilemedi; ölçüm yapılmadı."}
-    model = classifier.run(rows, segs) if classifier is not None and m.quality >= 0.6 else {"findings": [], "evaluated": [], "inputs": []}
-    rules = rule_findings(m)
+    weak = (limited or assumed) and (m.beats < 4 or m.quality < 0.4 or not m.hr)
+    # Dusuk cozunurlukte parcali cizgi / dagilmis atimlar "duzensiz ritim" gibi gorunur: sayi uretme
+    if limited and (digital.coverage < 0.7 or m.beats < 5 or (m.rr_cv or 0) > 0.35):
+        weak = True
+    if m.beats < 3 or weak:
+        return {**out, "status": "insufficient", "message": "Yeterli sayıda kalp atımı güvenilir biçimde seçilemedi; ölçüm yapılmadı. EKG'ye daha yakından bakın."}
+    full = not limited and m.quality >= 0.6
+    soft = not limited and bool(native_px_mm) and native_px_mm < SHARP_PX_MM
+    if soft and m.qrs_ms:
+        out["issues"].append("qrs_approximate")
+    model = classifier.run(rows, segs) if classifier is not None and full else {"findings": [], "evaluated": [], "inputs": []}
+    rules = rule_findings(m, 140 if soft else 120)
     cross = compare(m, model, device)
-    rel = "low" if m.quality < 0.6 or digital.layout_cost > 0.6 or any(not c["agree"] for c in cross) else "high" if m.quality > 0.85 and cal["source"] else "medium"
-    return {**out, "status": "ok", "measures": asdict(m), "rhythm": describe_rhythm(m, model), "findings": model["findings"] + rules, "evaluated": model["evaluated"],
-            "cross_check": cross, "reliability": rel, "seconds": round(rows.shape[1] / FS, 1), "_rows": rows, "_segments": segs}
+    rel = ("low" if limited or m.quality < 0.6 or digital.layout_cost > 0.6 or any(not c["agree"] for c in cross)
+           else "high" if m.quality > 0.85 and cal["source"] and not assumed else "medium")
+    return {**out, "status": "ok", "limited": limited, "measures": asdict(m), "rhythm": describe_rhythm(m, model, limited), "findings": model["findings"] + rules,
+            "evaluated": model["evaluated"], "cross_check": cross, "reliability": rel, "seconds": round(rows.shape[1] / FS, 1), "_rows": rows, "_segments": segs}
 
 
-def describe_rhythm(m: Measures, model: dict) -> str:
+def describe_rhythm(m: Measures, model: dict, limited: bool = False) -> str:
     k = {f["key"] for f in model["findings"]}
     reg = "düzenli" if (m.rr_cv or 0) < 0.08 else "hafif değişken" if (m.rr_cv or 0) < 0.15 else "düzensiz"
+    if limited:
+        return f"RR aralıkları {reg}; ritim türü bu çözünürlükte değerlendirilmedi"
     if "AF" in k:
         return f"Atriyal fibrilasyon ile uyumlu ritim ({reg} RR)"
     if "AFL" in k:

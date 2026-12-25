@@ -11,6 +11,7 @@ final class AudioRouter {
   private(set) var outputName = "Telefon"
   private(set) var isPrivate = false
   private(set) var inputName: String?
+  @ObservationIgnored private var active = false
   @ObservationIgnored var onLostPrivateRoute: (() -> Void)?
 
   private init() {
@@ -19,7 +20,10 @@ final class AudioRouter {
     }
     NotificationCenter.default.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] n in
       let ended = (n.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt) == AVAudioSession.InterruptionType.ended.rawValue
-      Task { @MainActor in if ended { self?.activate() } }
+      Task { @MainActor in
+        self?.active = false
+        if ended { self?.activate() }
+      }
     }
     refresh()
   }
@@ -40,11 +44,18 @@ final class AudioRouter {
     do {
       try s.setCategory(.playAndRecord, mode: .default, options: Self.options)
       try s.setActive(true)
+      active = true
       if let hfp = s.availableInputs?.first(where: { $0.portType == .bluetoothHFP }) { try s.setPreferredInput(hfp) }
     } catch {
+      active = false
       NSLog("[audio] oturum ayarlanamadi: \(error)")
     }
     refresh()
+  }
+
+  /// Her cumlede oturumu yeniden kurmak suren konusmayi kesebiliyor: yalnizca kurulu degilse kur.
+  func ensureActive() {
+    if active, AVAudioSession.sharedInstance().category == .playAndRecord { refresh() } else { activate() }
   }
 
   /// DAT belgesi: once HFP, yol oturunca kamera. Ters sira sesi sessizce bozabiliyor.
@@ -119,21 +130,41 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
 
   var canSpeak: Bool { enabled && (AudioRouter.shared.isPrivate || allowPhoneSpeaker) }
 
+  /// Ozel ses cikisi yokken ilk bildirimde kullaniciya sorulur (acik izin olmadan hoparlorden okunmaz)
+  var askSpeaker = false
+  @ObservationIgnored private var asked = false
+  @ObservationIgnored private var held: String?
+
+  func allowSpeakerNow() {
+    allowPhoneSpeaker = true
+    if let t = held { say(t) }
+    held = nil
+  }
+
   /// Sunucu bildirimi: ekranda her zaman, seste yalnizca ozel cikis varsa
   func notify(_ text: String, attention: Bool) {
     let now = Date()
     recent = recent.filter { now.timeIntervalSince($0.value) < 15 }
     guard recent[text] == nil else { return }
     recent[text] = now
+    if enabled { AudioRouter.shared.ensureActive() }  // yol bilgisi guncel olsun: gozluk sonradan baglanmis olabilir
     show(text, attention: attention, muted: !canSpeak)
     if attention { UINotificationFeedbackGenerator().notificationOccurred(.warning) }
+    if enabled, !canSpeak {
+      held = text
+      if !asked {
+        asked = true
+        askSpeaker = true
+      }
+      return
+    }
     say(text)
   }
 
   /// Dogrudan okuma (asistan cumlesi, "Sesli acikla"). Cumleler sirayla okunur.
   func say(_ text: String) {
-    guard canSpeak, !text.isEmpty else { return }
-    AudioRouter.shared.activate()
+    guard enabled, !text.isEmpty else { return }
+    AudioRouter.shared.ensureActive()
     guard AudioRouter.shared.isPrivate || allowPhoneSpeaker else { return }
     if !AudioRouter.shared.isPrivate { try? AVAudioSession.sharedInstance().overrideOutputAudioPort(.speaker) }
     let u = AVSpeechUtterance(string: text)

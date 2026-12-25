@@ -22,6 +22,9 @@ ECG_ISSUE = {
     "leads_unknown": "Derivasyon adları belirlenemedi", "qrs_unclear": "QRS sınırları net değil; aralıklar ölçülmedi", "no_trace": "EKG çizgisi bulunamadı",
     "too_short": "Kayıt ölçüm için çok kısa", "few_beats": "Yeterli atım yok", "upside_down": "Kâğıt ters görünüyor",
     "hr_implausible": "Hesaplanan hız olası değil", "grid_scale_uncertain": "Kâğıttaki kare ölçeği doğrulanamadı",
+    "calibration_assumed": "Kâğıt hızı okunamadı; standart 25 mm/sn VARSAYILDI. Kayıt 50 mm/sn ise gerçek hız bunun iki katı, süreler yarısıdır",
+    "qrs_approximate": "Orta çözünürlük: QRS süresi olduğundan 15-25 ms geniş ölçülebilir; 'geniş QRS' eşiği 140 ms alındı",
+    "low_resolution": "Görüntü çözünürlüğü düşük; yalnızca kalp hızı ve ritim düzeni ölçüldü (aralıklar, aks ve morfoloji için daha yakından bakın)",
 }
 
 
@@ -47,7 +50,8 @@ def ecg_explanation(e: dict) -> dict:
     if m["axis_deg"] is not None:
         parts.append(f"elektriksel aks {m['axis_deg']}°")
     cal = e["calibration"]
-    src = {"paper_text": "kâğıttan okundu", "user": "kullanıcı onayladı", "device_rate": "cihazın bastığı kalp hızıyla eşleştirildi"}.get(cal["source"], "")
+    src = {"paper_text": "kâğıttan okundu", "user": "kullanıcı onayladı", "device_rate": "cihazın bastığı kalp hızıyla eşleştirildi",
+           "assumed": "OKUNAMADI, standart değer varsayıldı; farklıysa kalibrasyonu düzeltin"}.get(cal["source"], "")
     sec.append({"title": "Ölçümler", "text": f"{len(m['r_times'])} atım üzerinden: " + ", ".join(parts) + f". Kalibrasyon {cal['speed']:g} mm/sn"
                 + (f", {cal['gain']:g} mm/mV" if cal["gain"] else "") + f" ({src})."})
     sec.append({"title": "Ritim", "text": e["rhythm"] + "."})
@@ -56,6 +60,8 @@ def ecg_explanation(e: dict) -> dict:
         sec.append({"title": "Potansiyel bulgular", "items": [x["name"] + (f" — {x['reason']}" if x.get("reason") else
                     f" — model puanı {x['score']:.2f} (test duyarlılığı %{100 * x['test_sensitivity']:.0f}, özgüllüğü %{100 * x['test_specificity']:.0f})")
                     + (" [deneysel]" if x.get("experimental") else "") for x in f]})
+    elif e.get("limited"):
+        sec.append({"title": "Potansiyel bulgular", "text": "Bu çözünürlükte bulgu değerlendirmesi yapılmadı. Ayrıntılı ölçüm için EKG'ye daha yakından bakın."})
     else:
         sec.append({"title": "Potansiyel bulgular", "text": "Değerlendirilen bulgulardan eşiği geçen olmadı."})
     if e["cross_check"]:
@@ -69,6 +75,10 @@ def ecg_explanation(e: dict) -> dict:
     sec.append({"title": "Belirsiz alanlar ve sınırlar", "items": [*unc, NO_ABSENCE]})
     n = len(f)
     s = e["rhythm"] + (f", hız {m['hr']:.0f}/dk" if m["hr"] else "") + ". " + (f"Doğrulanması gereken {n} bulgu var." if n else "Eşiği geçen bulgu yok; bu, EKG'nin normal olduğu anlamına gelmez.")
+    if e.get("limited"):
+        s = (f"Kalp hızı yaklaşık {m['hr']:.0f}/dk, " if m["hr"] else "") + e["rhythm"] + ". Çözünürlük düşük: aralıklar ve bulgular değerlendirilmedi."
+    if cal["source"] == "assumed":
+        s += " Kâğıt hızı 25 mm/sn varsayıldı."
     return {"summary": s, "sections": sec, "disclaimer": DISCLAIMER}
 
 
@@ -148,7 +158,7 @@ _NUM = {1: "bir", 2: "iki", 3: "üç", 4: "dört", 5: "beş", 6: "altı", 7: "ye
 
 
 def say_detected(cls: str) -> str:
-    return {"ecg": "EKG algılandı. Analiz tamamlandığında sonuçlar hazır olacak.", "lab": "Tahlil belgesi algılandı, taranıyor."}.get(cls, "Sağlık belgesi algılandı, taranıyor.")
+    return {"ecg": "EKG algılandı.", "lab": "Tahlil algılandı."}.get(cls, "Belge algılandı.")  # kisa: sonuc anonsunu geciktirmesin
 
 
 def _spoken(name: str) -> str:
@@ -163,17 +173,26 @@ def say_result(rec: dict, detail: str = "short") -> str:
         if e["status"] == "needs_calibration":
             return "EKG tarandı ama kâğıt hızı okunamadı. Ölçüm için uygulamada kalibrasyonu onaylayın."
         if e["status"] != "ok":
-            return "EKG güvenilir biçimde okunamadı. Belgeyi daha yakından ve düz tutarak yeniden görüntüleyin."
-        n = len(e["findings"])
-        t = "EKG ön değerlendirmesi tamamlandı. "
-        if detail == "detailed" and e["measures"]["hr"]:
-            t += f"Kalp hızı dakikada {e['measures']['hr']:.0f}. {e['rhythm']}. "
-        t += f"Doğrulanması gereken {_NUM.get(n, n)} bulgu mevcut. " + (_join([_spoken(f["name"]) for f in e["findings"][:5]]) + ". " if detail == "detailed" else "") if n else "Eşiği geçen bulgu yok; bu, EKG'nin normal olduğu anlamına gelmez. "
-        return t + "Ayrıntıları uygulamada inceleyebilirsiniz."
+            return "EKG okunamadı. Biraz yaklaşın ve düz bakın."
+        m, n = e["measures"], len(e["findings"])
+        assumed = " Kâğıt hızı yirmi beş varsayıldı." if (e.get("calibration") or {}).get("source") == "assumed" else ""
+        if e.get("limited"):  # dusuk cozunurluk: yalnizca hiz ve duzen
+            reg = "düzenli" if (m.get("rr_cv") or 0) < 0.08 else "hafif değişken" if (m.get("rr_cv") or 0) < 0.15 else "düzensiz"
+            return f"Kalp hızı yaklaşık {m['hr']:.0f}, ritim {reg}.{assumed} Ayrıntılı ölçüm için yaklaşın."
+        if detail != "detailed":
+            return ("EKG okundu. " + (f"Doğrulanması gereken {_NUM.get(n, n)} bulgu mevcut." if n else "Eşiği geçen bulgu yok; bu, EKG'nin normal olduğu anlamına gelmez.")
+                    + assumed + " Ayrıntıları uygulamada inceleyebilirsiniz.")
+        t = (f"Kalp hızı {m['hr']:.0f}. " if m["hr"] else "") + _spoken(e["rhythm"]) + ". "  # vizitte once sonuc: giris cumlesi yok
+        iv = [f"{nm} {m[k]:.0f}" for k, nm in (("pr_ms", "PR"), ("qrs_ms", "QRS"), ("qtc_fridericia", "QTc")) if m.get(k)]
+        if iv:
+            t += ", ".join(iv) + " milisaniye. "
+        t += (f"{_NUM.get(n, n).capitalize() if n in _NUM else n} bulgu: " + _join([_spoken(f["name"]) for f in e["findings"][:5]]) + "." if n
+              else "Eşiği geçen bulgu yok; bu, EKG'nin normal olduğu anlamına gelmez.")
+        return t + assumed
     if rec["kind"] == "lab":
         rs = rec["lab"]["results"]
         if not rs:
-            return "Tahlil değerleri güvenilir biçimde okunamadı. Belgeyi daha yakından görüntüleyin."
+            return "Tahlil okunamadı. Yaklaşın ya da ekranı büyütün."
         out, rev = [r for r in rs if r["flag"] in ("high", "low")], [r for r in rs if r["flag"] in ("needs_review", "unreadable")]
         t = "Tahlil tarandı. " + (f"{_NUM.get(len(out), len(out)).capitalize() if len(out) in _NUM else len(out)} parametre belge üzerindeki referans aralığının dışında. "
                                   if out else "Okunan değerler belgedeki referans aralığında. " if not rev else "")
@@ -191,5 +210,5 @@ def say_low_quality(reasons: list[str]) -> str:
     if "karanlik" in reasons:
         return "Ortam karanlık. Belgeyi daha aydınlık bir yerde görüntüleyin."
     if "uzak" in reasons:
-        return "Görüntü kalitesi yetersiz. Belgeyi daha yakından görüntüleyin."
+        return "Çok uzak. Biraz yaklaşın."
     return "Görüntü bulanık. Başınızı kısa süre sabit tutun."

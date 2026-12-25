@@ -31,6 +31,12 @@ struct RootView: View {
     .alert("HealthVision", isPresented: Binding(get: { app.alert != nil }, set: { if !$0 { app.alert = nil } })) {
       Button("Tamam", role: .cancel) {}
     } message: { Text(app.alert ?? "") }
+    .alert("Sesli bildirim okunamıyor", isPresented: Binding(get: { app.speaker.askSpeaker }, set: { app.speaker.askSpeaker = $0 })) {
+      Button("Hoparlörden oku") { app.speaker.allowSpeakerNow() }
+      Button("Hayır", role: .cancel) {}
+    } message: {
+      Text("Gözlük ya da kulaklık ses çıkışı olarak bağlı değil (şu an: \(app.audio.outputName)). Sonuçlar telefon hoparlöründen okunsun mu? Çevredekiler duyabilir. Ayarlar > Ses bölümünden kapatabilirsiniz.")
+    }
   }
 
   /// Her ekranda alt kisimda PROMPT VER dugmesi
@@ -185,6 +191,13 @@ struct ScanView: View {
           }
         }
         StatusRow(name: "Gelen / işlenen", value: "\(app.live.fpsIn.tr) / \(app.live.fpsAI.tr) kare/sn", on: app.frameOnline)
+        StatusRow(name: "Ses çıkışı", value: app.speaker.enabled ? (app.speaker.canSpeak ? app.audio.outputName : "Kapalı: gözlük sesi bağlı değil") : "Sesli bildirim kapalı", on: app.speaker.canSpeak)
+      }
+      if let r = app.lastResult {
+        Card(title: "Son sonuç") {
+          Button { app.opened = r } label: { RecordRow(record: r) }.buttonStyle(.plain)
+          if let s = r.explanation?.summary { Text(s).font(.body).foregroundStyle(HV.text).frame(maxWidth: .infinity, alignment: .leading) }
+        }
       }
       if let p = app.lastPhoto {
         Card(title: "Son fotoğraf") { Image(uiImage: p).resizable().scaledToFit().clipShape(RoundedRectangle(cornerRadius: 10)) }

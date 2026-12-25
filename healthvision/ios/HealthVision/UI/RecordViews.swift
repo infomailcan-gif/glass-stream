@@ -182,6 +182,16 @@ struct ECGSection: View {
         if detail && !m.leads.isEmpty { LeadTable(leads: m.leads) }
       }
     }
+    if ecg.status == "ok", ecg.calibration.source == "assumed" {
+      Card(title: "Kâğıt hızı varsayıldı: 25 mm/sn") {
+        Text("Hız yazısı okunamadı. Kayıt 50 mm/sn ise gerçek kalp hızı gösterilenin iki katı, süreler yarısıdır. Doğru değeri seçerseniz ölçüm yeniden yapılır.").font(.subheadline).foregroundStyle(HV.mute)
+        HStack(spacing: 10) {
+          Button("25 mm/sn\n10 mm/mV") { app.calibrate(record, speed: 25, gain: 10) }
+          Button("50 mm/sn\n10 mm/mV") { app.calibrate(record, speed: 50, gain: 10) }
+        }
+        .buttonStyle(QuietButton())
+      }
+    }
     if ecg.status == "needs_calibration" {
       Card(title: "Kâğıt hızını onaylayın") {
         Text("Hız okunamadığı için ölçüm yapılmadı. Yanlış hız, kalp hızını ve aralıkları iki kat hatalı gösterir. Değer genellikle kâğıdın alt kenarında yazar.").font(.subheadline).foregroundStyle(HV.mute)

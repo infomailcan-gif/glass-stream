@@ -187,6 +187,7 @@ class Hub:
         self.last_detection: dict | None = None
         self.last_jpeg: bytes | None = None
         self._said: dict[str, float] = {}
+        self._fail: tuple[str, int, float, str] | None = None  # son okunamayan canli kayit: (id, art arda sayi, zaman, tur)
         self._stop = threading.Event()
 
     # ------------------------------------------------------------ yasam dongusu
@@ -197,6 +198,7 @@ class Hub:
         self.ecg.start_async()
         threading.Thread(target=self._boot, daemon=True).start()
         threading.Thread(target=self._detect_loop, daemon=True, name="detect").start()
+        threading.Thread(target=self._keep_warm, daemon=True, name="warm").start()
 
     def _boot_llm(self) -> None:
         self.llm.start()
@@ -215,6 +217,20 @@ class Hub:
         except Exception as e:
             self.stt.error = repr(e)[:200]
         self.push_state()
+
+    def _warm_once(self) -> None:
+        for w in (self.ecg, self.ocr):
+            if w.state == "ready" and not w._lock.locked():  # is varken araya girme
+                try:
+                    w.call("warm", timeout=30)
+                except Exception:
+                    pass
+
+    def _keep_warm(self) -> None:
+        """Tarama acikken isciler 15 sn'de bir kisa bir cagriyla sicak tutulur (ilk analiz gecikmesin)."""
+        while not self._stop.wait(15):
+            if self.session is not None:
+                self._warm_once()
 
     def stop(self) -> None:
         self._stop.set()
@@ -252,7 +268,9 @@ class Hub:
     # ------------------------------------------------------------ oturum
     def start_session(self, source: str) -> dict:
         self.engine.reset()
+        self._fail = None
         self.session = {"id": uuid.uuid4().hex[:10], "started": time.time(), "source": source, "captures": 0}
+        threading.Thread(target=self._warm_once, daemon=True).start()
         self.push_state()
         return self.session
 
@@ -342,20 +360,67 @@ class Hub:
     def _on_capture_event(self, ev: str, d: dict) -> None:
         self.emit({"type": "hv_event", "event": ev, **d})
         if ev == "detected":
-            self.speak(explain.say_detected(d["cls"]), dedupe_s=4)
+            if not (self._fail and time.time() - self._fail[2] < 45):  # sessiz yeniden denemede tekrar anons etme
+                self.speak(explain.say_detected(d["cls"]), dedupe_s=4)
+        elif ev == "too_far":
+            self.speak(explain.say_low_quality(["uzak"]), dedupe_s=8)
         elif ev == "low_quality":
             self.speak(explain.say_low_quality(d["reasons"]), dedupe_s=15)
 
     def _on_pipeline(self, ev: str, d: dict) -> None:
         if ev == "record":
             rec = d["record"]
+            live = rec.get("source") in ("dat_photo", "video_frame")
+            if live and (self._upgrade_failed(rec) or self._retry_or_settle(rec)):
+                return
             self.emit({"type": "hv_record", "record": rec})
             urgent = rec["kind"] == "ecg" and any(f.get("urgent") for f in rec["ecg"].get("findings", []))
             self.speak(explain.say_result(rec, self.cfg.speech_detail), "attention" if urgent else "info", dedupe_s=1)
+            if live and rec["kind"] == "ecg" and rec["status"] == "ok" and rec["ecg"].get("limited"):
+                self.engine.allow_upgrade(rec["id"])  # yaklasilirsa ayrintili olcum icin yeniden cekilir
         else:
             self.emit({"type": "hv_event", "event": ev, **d})
             if ev == "error":
                 self.speak("Belge analiz edilemedi. Orijinal fotoğraf saklandı.")
+
+    def _upgrade_failed(self, rec: dict) -> bool:
+        """Uzaktan yalnizca hizi okunan EKG'ye yaklasilinca yapilan yeniden cekimin sonucu.
+
+        Okunduysa eski (sinirli) kaydin yerine gecer. Okunamadiysa eski kayit kalir, yenisi sessizce atilir.
+        """
+        old = rec.get("upgrade_of")
+        if not old or rec["kind"] != "ecg":
+            return False
+        if rec["status"] == "ok":
+            if self.archive.delete(old, "ayrintili_okuma"):
+                self.emit({"type": "hv_deleted", "id": old})
+            return False
+        self.archive.delete(rec["id"], "yeniden_deneme")
+        self.engine.forget(rec["id"])
+        self.engine.allow_upgrade(old)
+        self.engine.hold(6.0)
+        return True
+
+    def _retry_or_settle(self, rec: dict) -> bool:
+        """Canli taramada okunamayan belge: bir kez soyle, sonra sessizce yeniden cek.
+
+        Ayni belgenin onceki okunamayan denemesi arsivde birikmez (yerine yenisi gecer). True: kayit
+        okunamadi ve burada islendi.
+        """
+        now, prev = time.time(), self._fail
+        streak = prev[1] if prev and now - prev[2] < 45 and prev[3] == rec["kind"] else 0
+        if streak:
+            self.archive.delete(prev[0], "yeniden_deneme")
+            self.emit({"type": "hv_deleted", "id": prev[0]})
+        if rec["status"] != "insufficient":
+            self._fail = None
+            return False
+        self._fail = (rec["id"], streak + 1, now, rec["kind"])
+        self.engine.forget(rec["id"])
+        self.engine.hold(1.0 if streak < self.cfg.read_retries else 8.0)
+        self.emit({"type": "hv_record", "record": rec, "retry": True})
+        self.speak(explain.say_result(rec, self.cfg.speech_detail), dedupe_s=30)
+        return True
 
     # ------------------------------------------------------------ durum
     def services(self) -> dict[str, dict]:

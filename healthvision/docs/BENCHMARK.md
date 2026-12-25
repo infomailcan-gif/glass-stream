@@ -16,6 +16,8 @@ i7-11800H, 16 GB RAM, RTX 3050 Laptop 4 GB (sürücü 512.89), Windows 11. 2026-
 | Asistanın ilk cümlesi | 1,8-4,6 sn boşta, 2,4-6,3 sn tarama sırasında | en kısa |
 | Model ısınması | 3-7 sn; sürücü önbelleği boşken ilk açılışta ~90 sn | - |
 
+**2026-12-25 güncellemesi (gözlük fotoğrafı, EKG).** Sayısallaştırıcının geometri adımı GPU'ya alındı, boş karolar atlanıyor: 2300 piksele büyütülmüş gözlük kırpıntısında sayısallaştırma + ölçüm **~2,4-2,7 sn** (önceki sürümle aynı girdide 4,7 sn; düşük çözünürlük testinde iki sürümün toplu doğruluk oranları 950 pikselde aynı, 650 pikselde 18 kalp hızından biri farklı; tam çözünürlüklü 70 fotoğrafta yeniden ölçülmedi). Yazı okuma EKG'yi en çok 1,6 sn bekletir ve koşut çalışır. İşçi süreçler tarama boyunca 15 sn'de bir sıcak tutulur; 2026-12-24'teki gerçek oturumda ilk analiz 12,4 sn sürmüştü (bellek takası, tarayıcı 6,8 GB kullanıyordu), aynı fotoğraf sıcakken ~4 sn. Yeni sürümün canlı oturumdaki toplam süresi **ölçülmedi**.
+
 Benzeticide kare üretimi Python'da yapıldığı için ağdan gelen kare hızı (8-9/sn) gerçek telefonu temsil etmez. Gerçek ağ ve Bluetooth gecikmesi ölçülmedi.
 
 ## Ölçümle verilen kararlar

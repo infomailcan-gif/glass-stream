@@ -8,6 +8,7 @@ struct SettingsView: View {
   var body: some View {
     @Bindable var speaker = app.speaker
     @Bindable var voice = app.voice
+    @Bindable var glass = app.glass
     @Bindable var app = app
     Form {
       Section {
@@ -28,8 +29,9 @@ struct SettingsView: View {
         LabeledContent("Kayıt", value: app.glass.registered ? "Eşleşti" : "Eşleşmedi")
         if app.glass.registered { Button("Meta AI eşleşmesini kaldır", role: .destructive) { app.glass.unregister() } } else { Button("Meta AI ile eşleştir") { app.glass.register() } }
         Button("Gözlük yazılımını güncelle") { app.glass.openGlassesUpdate() }
+        Toggle("Yüksek çözünürlüklü fotoğraf (deneysel)", isOn: $glass.hiRes)
       } header: { Text("Gözlük") } footer: {
-        Text("Meta, Geliştirici Modu'nda aynı anda tek uygulamanın kayıtlı kalmasına izin verir. HealthVision'ı eşleştirmek GlassBridge veya NetSight'ın kaydını kaldırır; geri dönmek için o uygulamadan yeniden eşleştirin.")
+        Text("Yüksek çözünürlüklü fotoğraf küçük yazıları ve EKG ayrıntısını iyileştirebilir ama aktarım uzar; çalışmazsa kendiliğinden normal fotoğrafa döner. Meta, Geliştirici Modu'nda aynı anda tek uygulamanın kayıtlı kalmasına izin verir. HealthVision'ı eşleştirmek GlassBridge veya NetSight'ın kaydını kaldırır; geri dönmek için o uygulamadan yeniden eşleştirin.")
       }
 
       Section {
@@ -44,7 +46,8 @@ struct SettingsView: View {
         }
         LabeledContent("Ses çıkışı", value: app.audio.outputName)
         Button("Sesi dene") {
-          if speaker.canSpeak { speaker.say("HealthVision sesli bildirim denemesi.") } else { app.alert = "Gözlük veya kulaklık bağlı değil ya da sesli bildirim kapalı." }
+          app.audio.ensureActive()
+          if speaker.canSpeak { speaker.say("HealthVision sesli bildirim denemesi.") } else if speaker.enabled { speaker.askSpeaker = true } else { app.alert = "Sesli bildirim kapalı." }
         }
         Toggle("Telefon hoparlörüne izin ver", isOn: $speaker.allowPhoneSpeaker)
       } header: { Text("Ses") } footer: {

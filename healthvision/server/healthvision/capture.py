@@ -68,6 +68,7 @@ class CaptureEngine:
     SAME = 0.45
     LATCH_LOST_S = 2.0  # belge bu kadar gorunmezse kilit kalkar (ama yakin gecmisle yine karsilastirilir)
     RECHECK_S = 5.0  # tahlilde iki sessiz okuma arasindaki en kisa sure
+    MIN_ECG_PX = 220_000  # EKG kirpintisi bundan az pikselse kalp hizi bile guvenilmez (eval_lowres: 650x460 calisiyor, 678x276 calismiyor)
 
     def __init__(self, cfg: Settings, on_request_photo: Callable[[str], bool], on_capture: Callable[[Capture], None],
                  on_event: Callable[[str, dict], None], new_id: Callable[[str], str], clock: Callable[[], float] = time.time) -> None:
@@ -88,6 +89,10 @@ class CaptureEngine:
             self._latch_check = 0.0
             self._recheck, self._captured_at = None, float("-inf")
             self._misses, self._last_box, self._last_seen, self._moved = 0, None, 0.0, False
+            self._since, self._req_at = None, None  # belgenin ilk gorulme ve foto isteme ani
+            self._photo, self._photo_tries, self._hold_until = None, 0, float("-inf")
+            self._areas: dict[str, float] = {}  # kayit -> yakalama anindaki kutu alani (kareye oranla)
+            self._upgrade: dict[str, float] = {}  # yaklasilinca yeniden cekilebilecek (sinirli okunan) EKG'ler
 
     # ------------------------------------------------------------ kare
     def on_frame(self, jpeg: bytes, img: np.ndarray, dets: list[Detection]) -> dict:
@@ -101,9 +106,11 @@ class CaptureEngine:
                 if self.latched and now - self.latched[1] > self.LATCH_LOST_S:
                     self.latched = None
                 if not any(self.window):
-                    self.best, self.low_since = None, None
+                    self.best, self.low_since, self._since = None, None, None
                 return {"state": "searching"}
 
+            if self._since is None:
+                self._since = now
             q = assess(crop(img, det.box))
             out = {"cls": det.cls, "conf": round(det.conf, 3), "box": det.box, "quality": q.dict()}
 
@@ -112,6 +119,11 @@ class CaptureEngine:
                 self._moved = True
             self._last_box, self._last_seen = det.box, now
 
+            if self.latched and det.cls == "ecg" and self._closer(self.latched[0], det.box):
+                # Uzaktan yalnizca hizi okunan EKG'ye yaklasildi: ayrintili olcum icin yeniden cek
+                self.latched, self.best = None, None
+                self.window.clear()
+                self.window.append(det)
             if self.latched and det.cls != "ecg" and self._moved and now - self._captured_at > self.RECHECK_S:
                 self.latched, self.best = None, None
                 self.window.clear()
@@ -136,6 +148,8 @@ class CaptureEngine:
 
             if self.pending:
                 return {**out, "state": "capturing"}
+            if now < self._hold_until:
+                return {**out, "state": "stabilizing"}
 
             cand = Candidate(jpeg, img, det, q, now)
             if self.best is None or now - self.best.time > 1.5 or q.score > self.best.quality.score:
@@ -155,14 +169,18 @@ class CaptureEngine:
 
             best = self.best
             hit = self._find_recent(Fingerprint(crop(best.image, best.det.box)), now)
-            if hit and det.cls == "ecg":
+            closer = det.cls == "ecg" and self._closer(hit, det.box)
+            if hit and det.cls == "ecg" and not closer:
                 self.latched = (hit, now)
                 self.on_event("duplicate", {"record": hit})
                 return {**out, "state": "done", "record": hit}
 
             cid, self._recheck = self.new_id(det.cls), hit
+            if closer:
+                self._upgrade.pop(hit, None)
             if not hit:
                 self.on_event("detected", {"capture": cid, "cls": det.cls})
+            self._req_at = now
             if self.request_photo(cid):
                 self.pending = (cid, best, now + self.cfg.photo_timeout_s)
                 return {**out, "state": "capturing", "capture": cid}
@@ -176,36 +194,73 @@ class CaptureEngine:
             if not self.pending or self.pending[0] != cid:
                 return False
             _, best, _ = self.pending
-            self.pending = None
-            ok = img is not None and det is not None
-            if ok:
-                q = assess(crop(img, det.box))
-                if q.score >= max(self.cfg.min_quality, best.quality.score * 0.8):
-                    self._finish(cid, best, (data, img, det, q))
+            cand = None
+            if img is not None and det is not None:
+                cand = (data, img, det, assess(crop(img, det.box)))
+                if self._photo is None or cand[3].score > self._photo[3].score:
+                    self._photo = cand
+            if cand is None and self._photo_tries < 1:
+                # Fotografta belge yok (bas oynadi): video karesine dusmeden once bir kez daha cek
+                self._photo_tries += 1
+                if self.request_photo(cid):
+                    self.pending = (cid, best, self.clock() + self.cfg.photo_timeout_s)
                     return True
-            self._finish(cid, best, None, note="foto_yetersiz")
+            low = self._photo is not None and self._photo[3].score < self.cfg.min_quality
+            self._settle(cid, best, "foto_dusuk_kalite" if low else None if self._photo else "foto_yetersiz")
             return True
 
     def photo_failed(self, cid: str) -> None:
         with self._lock:
             if self.pending and self.pending[0] == cid:
-                _, best, _ = self.pending
-                self.pending = None
-                self._finish(cid, best, None, note="foto_alinamadi")
+                self._settle(cid, self.pending[1], "foto_alinamadi")
 
     def _expire_pending(self, now: float) -> None:
         if self.pending and now > self.pending[2]:
-            cid, best, _ = self.pending
-            self.pending = None
-            self._finish(cid, best, None, note="foto_zaman_asimi")
+            self._settle(self.pending[0], self.pending[1], "foto_zaman_asimi")
+
+    def _settle(self, cid: str, best: Candidate, note: str | None) -> None:
+        """Bekleyen yakalamayi kapat. Fotograf video karesinin ~2 kati piksel tasir ve netlik olcutu ekran
+        fotograflarinda guvenilmez (okunabilen gercek cekimler 0 puan aldi): belgeyi gosteren foto her zaman
+        kareye tercih edilir. Gercekten okunamazsa analiz sonucu yeniden cekimi tetikler (hub)."""
+        photo, self._photo, self._photo_tries, self.pending = self._photo, None, 0, None
+        self._finish(cid, best, photo, note=note)
+
+    @staticmethod
+    def _area(b: Box) -> float:
+        return max(0.0, b[2] - b[0]) * max(0.0, b[3] - b[1])
+
+    def _closer(self, rid: str | None, box: Box) -> bool:
+        a = self._upgrade.get(rid) if rid else None
+        return a is not None and self._area(box) >= 1.4 * a
+
+    def allow_upgrade(self, cid: str) -> None:
+        """Bu EKG yalnizca sinirli okunabildi: belge kadrajda belirgin buyurse (yaklasilirsa) yeniden cekilsin."""
+        with self._lock:
+            if cid in self._areas:
+                self._upgrade[cid] = self._areas[cid]
+
+    def hold(self, seconds: float) -> None:
+        """Okunamayan belgeden sonra kisa bekleme: ayni kareyi art arda cekip durmasin."""
+        with self._lock:
+            self._hold_until = self.clock() + seconds
 
     def _finish(self, cid: str, best: Candidate, photo, note: str | None = None) -> None:
         now = self.clock()
+        if best.det.cls == "ecg":
+            # Cok kucuk EKG (uzaktan): analiz bosa gider ve yaniltici sonuc verebilir; hemen "yaklasin" de
+            src, box = (photo[1], photo[2].box) if photo else (best.image, best.det.box)
+            if self._area(box) * src.shape[0] * src.shape[1] < self.MIN_ECG_PX:
+                self.best, self.low_since, self._recheck = None, None, None
+                self._since = self._req_at = None
+                self._hold_until, self.last_hint = now + 2.0, now
+                self.on_event("too_far", {"capture": cid, "cls": "ecg"})
+                return
+        self._areas[cid] = self._area(best.det.box)
         self.recent.append((Fingerprint(crop(best.image, best.det.box)), cid, now))
         if photo:
             data, img, det, q = photo
             self.recent.append((Fingerprint(crop(img, det.box)), cid, now))
-            cap = Capture(cid, best.det.cls, max(det.conf, best.det.conf), det.box, data, "dat_photo", now, q)
+            cap = Capture(cid, best.det.cls, max(det.conf, best.det.conf), det.box, data, "dat_photo", now, q, {"note": note} if note else {})
         else:
             cap = Capture(cid, best.det.cls, best.det.conf, best.det.box, best.jpeg, "video_frame", now, best.quality,
                           {"note": note} if note else {})
@@ -214,6 +269,9 @@ class CaptureEngine:
         self._moved = False
         if self._recheck:
             cap.meta["recheck"], self._recheck = self._recheck, None
+        req = self._req_at or now
+        cap.meta["timing"] = {"stabilize_ms": int((req - (self._since or req)) * 1000), "photo_ms": int((now - req) * 1000)}
+        self._since = self._req_at = None
         self.on_capture(cap)
 
     # ------------------------------------------------------------ mukerrer
@@ -231,5 +289,7 @@ class CaptureEngine:
         """Kayit silindi / analiz basarisiz: ayni belge yeniden taranabilsin."""
         with self._lock:
             self.recent = deque((r for r in self.recent if r[1] != cid), maxlen=self.recent.maxlen)
+            self._areas.pop(cid, None)
+            self._upgrade.pop(cid, None)
             if self.latched and self.latched[0] == cid:
                 self.latched = None
