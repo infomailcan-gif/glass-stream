@@ -37,6 +37,8 @@ class Settings(BaseModel):
     # Sunucu calisirken bilgisayar "bosta" diye uyumasin (ekran kapanabilir). Hekim bilgisayarin basinda degilken
     # Windows varsayilan olarak dakikalar icinde uykuya gecer ve telefon sunucuya ulasamaz.
     keep_awake: bool = True
+    # Hizli sonuctan sonra gozlugun 12 MP fotografiyla ayrintili okuma (QRS / QT / aks / ST). Telefon yayini kisa sure durdurur.
+    hires_detail: bool = True
 
     # Konusma modeli
     llm_enabled: bool = True

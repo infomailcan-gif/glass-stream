@@ -200,6 +200,22 @@ def test_low_resolution_gives_only_rate_and_regularity():
     assert "değerlendirmesi yapılmadı" in str(explain.ecg_explanation(r))
 
 
+def test_detailed_announcement_leads_with_acs_findings_and_never_claims_absence():
+    """Ayrintili okumada (12 MP / yakin cekim) ritim tipi, aks, araliklar ve QRS durumu soylenir; ST / infarkt
+    bulgusu varsa EN BASTA soylenir. Bulgu yokken "MI yok" denmez."""
+    m = {"hr": 82.0, "rr_cv": 0.03, "pr_ms": 160, "qrs_ms": 92, "qt_ms": 380, "qtc_fridericia": 412, "axis_deg": 45}
+    e = {"status": "ok", "limited": False, "measures": m, "rhythm": "P dalgaları izleniyor, RR düzenli: sinüs ritmi ile uyumlu", "findings": [], "calibration": {"source": "text"}}
+    said = explain.say_result({"kind": "ecg", "ecg": e}, "detailed")
+    assert "sinüs ritmi" in said and "Aks normal" in said and "QRS 92" in said and "QT 380" in said and "QTc 412" in said and "QRS dar" in said
+    assert "normal olduğu anlamına gelmez" in said and "MI yok" not in said and "saptanmadı" not in said
+    st = {"key": "ST_UP_inferior", "name": "ST yükselmesi ile uyumlu görünüm (II, III, aVF)", "group": "st", "urgent": True}
+    lad = {"key": "LAD", "name": "Sol aks sapması", "group": "axis"}
+    wide = {"key": "WIDE_QRS", "name": "Geniş QRS", "group": "conduction"}
+    said = explain.say_result({"kind": "ecg", "ecg": {**e, "measures": {**m, "qrs_ms": 148, "axis_deg": -50}, "findings": [lad, wide, st]}}, "detailed")
+    assert said.index("Akut koroner sendrom yönünden dikkat: ST yükselmesi") < said.index("Sol aks sapması") and "Geniş QRS" in said
+    assert "QRS dar" not in said and "Aks normal" not in said and "anlamına gelmez" not in said
+
+
 def test_coarse_qrs_class_is_conservative_at_low_resolution():
     """Dusuk cozunurlukte QRS suresi verilmez; yalnizca dar / sinirda / genis ve yalnizca olculebildiyse."""
     from healthvision.ecg.pipeline import analyze, coarse_qrs

@@ -191,7 +191,7 @@ class Hub:
         self.conv = Conversation(self.archive, cfg.llm_url, self.llm.key)
         self.frames = LatestFrame()
         self.engine = CaptureEngine(cfg, self._request_photo, self._on_capture, self._on_capture_event, self.archive.new_id, can_photo=self._can_photo,
-                                    busy=lambda: self.pipe.active > 0 or time.time() < self._quiet_until)
+                                    busy=lambda: self.pipe.active > 0 or time.time() < self._quiet_until or bool(self._detail))
         self.detector, self.detector_error = None, None
         self.session: dict | None = None
         self.loop: asyncio.AbstractEventLoop | None = None
@@ -212,6 +212,8 @@ class Hub:
         self._said: dict[str, float] = {}
         self._quiet_until = 0.0  # sonuc anonsu bitene kadar fotograf istenmez
         self._known_said: dict[str, float] = {}  # kayit -> "daha once bakildi" / sonuc anonsunun son zamani
+        self._detail: dict[str, tuple[str, float, list | None]] = {}  # bekleyen 12 MP istegi: id -> (kayit, zaman, kutu)
+        self._detail_fails = 0
         self._fail: tuple[str, int, float, str] | None = None  # son okunamayan canli kayit: (id, art arda sayi, zaman, tur)
         self._stop = threading.Event()
 
@@ -392,7 +394,66 @@ class Hub:
             self.emit({"type": "hv_capture_request", "id": cid})
         return ok
 
+    # ------------------------------------------------------------ 12 MP ayrinti fotografi
+    def _request_detail(self, rec: dict) -> None:
+        """Hizli sonuc (kalp hizi, ritim) soylendi: QRS / QT / aks / ST icin gozlugun 12 MP fotografini iste.
+
+        Yayin fotografi 1080x1440 ile sinirli; monitordeki tam sayfa EKG'de bu mm basina 2-3 piksel eder.
+        12 MP fotograf ayni EKG'yi ~2,8 kat daha fazla pikselle verir. Telefon bu sirada yayini durdurup yeniden
+        baslatir (Meta SDK: yayin ile fotograf ayni anda calismaz); Bluetooth'ta 10-50 sn surebilir.
+        Yalnizca "hires" yetenegi bildiren uygulama surumunden istenir; iki kez ust uste gelmezse oturumda birakilir.
+        """
+        now = time.time()
+        for k in [k for k, v in self._detail.items() if now - v[1] > 90]:  # cevapsiz kalan istek
+            self._detail.pop(k)
+            self._detail_fails += 1
+        if (not self.cfg.hires_detail or self._detail or self._detail_fails >= 2 or rec.get("source") != "dat_photo"
+                or not any("hires" in m["caps"] for m in list(self.mobiles.values()))):
+            return
+        did = self.archive.new_id("ecg")
+        self._detail[did] = (rec["id"], now, rec.get("box"))
+        self.trace.log("detail_request", capture=did, record=rec["id"])
+        self.emit({"type": "hv_capture_request", "id": did, "hires": True, "box": rec.get("box")})
+        self.speak("Ayrıntı için yüksek çözünürlüklü fotoğraf alınıyor.", dedupe_s=5, tag="detail")
+
+    def _detail_photo(self, did: str, data: bytes) -> bool:
+        import cv2
+
+        from .imaging import encode_jpeg
+
+        old, t0, _ = self._detail.pop(did)
+        img, det = decode(data), None
+        if img is not None and self.detector is not None:
+            # Eski gozluk yazilimi fotografi yan cevrilmis gonderebiliyor: EKG bulunamazsa iki yone cevirip dene
+            for turn in (None, cv2.ROTATE_90_CLOCKWISE, cv2.ROTATE_90_COUNTERCLOCKWISE):
+                view = img if turn is None else cv2.rotate(img, turn)
+                det = next((x for x in self.detector.scan(view) if x.cls == "ecg" and x.conf >= 0.35), None)
+                if det is not None:
+                    if turn is not None:
+                        img, data = view, encode_jpeg(view, 92)
+                    break
+        self.trace.log("detail_photo", capture=did, record=old, ok=img is not None, kb=len(data) // 1024, wait_ms=int((time.time() - t0) * 1000),
+                       size=None if img is None else f"{img.shape[1]}x{img.shape[0]}", det=None if det is None else [det.cls, round(det.conf, 2)])
+        if img is None:
+            self._detail_fails += 1
+            return False
+        self._detail_fails = 0
+        cap = Capture(did, "ecg", det.conf if det else 0.5, det.box if det else None, data, "dat_photo_hires", time.time(), None,
+                      {"note": "ayrinti_12mp", "recheck": old, "timing": {"stabilize_ms": 0, "photo_ms": int((time.time() - t0) * 1000)}})
+        self.emit({"type": "hv_event", "event": "captured", "capture": did, "cls": "ecg", "source": cap.source, "quality": None})
+        return self.pipe.submit(cap)
+
+    def photo_failed(self, cid: str) -> None:
+        if cid in self._detail:  # 12 MP fotograf alinamadi: hizli sonuc gecerli kalir, sessiz
+            old = self._detail.pop(cid)[0]
+            self._detail_fails += 1
+            self.trace.log("detail_photo", capture=cid, record=old, ok=False)
+            return
+        self.engine.photo_failed(cid)
+
     def photo(self, cid: str, data: bytes) -> bool:
+        if cid in self._detail:
+            return self._detail_photo(cid, data)
         img = decode(data)
         det = None
         if img is not None and self.detector is not None:
@@ -467,7 +528,7 @@ class Hub:
                            timing=rec.get("timing"), size=f"{rec.get('width')}x{rec.get('height')}", limited=e.get("limited"), issues=e.get("issues"),
                            coverage=e.get("coverage"), reliability=e.get("reliability"), lab_n=len((rec.get("lab") or {}).get("results", [])) or None,
                            signal=d.get("signal") if rec["kind"] == "ecg" else None)
-            live = rec.get("source") in ("dat_photo", "video_frame")
+            live = rec.get("source") in ("dat_photo", "video_frame", "dat_photo_hires")
             if live and (self._upgrade_failed(rec) or self._retry_or_settle(rec)):
                 return
             self.emit({"type": "hv_record", "record": rec})
@@ -475,6 +536,7 @@ class Hub:
             self.speak(explain.say_result(rec, self.cfg.speech_detail), "attention" if urgent else "info", dedupe_s=1, tag=f"result:{rec['kind']}:{rec['status']}")
             if live and rec["kind"] == "ecg" and rec["status"] == "ok" and rec["ecg"].get("limited"):
                 self.engine.allow_upgrade(rec["id"])  # yaklasilirsa ayrintili olcum icin yeniden cekilir
+                self._request_detail(rec)  # ayrintili okuma icin 12 MP fotograf (uygulama destekliyorsa)
         else:
             self.trace.log("pipeline", event=ev, **{k: v for k, v in d.items() if k in ("capture", "cls", "detail", "record")})
             self.emit({"type": "hv_event", "event": ev, **d})
@@ -491,14 +553,18 @@ class Hub:
         old = rec.get("upgrade_of")
         if not old or rec["kind"] != "ecg":
             return False
-        if rec["status"] == "ok":
+        hires = rec.get("source") == "dat_photo_hires"
+        # 12 MP fotograf da yalnizca sinirli sonuc verdiyse yeni bir sey yok: ayni cumle iki kez okunmasin
+        if rec["status"] == "ok" and not (hires and (rec.get("ecg") or {}).get("limited")):
             if self.archive.delete(old, "ayrintili_okuma"):
                 self.emit({"type": "hv_deleted", "id": old})
+            self._known_said[old] = time.time()
             return False
         self.archive.delete(rec["id"], "yeniden_deneme")
         self.engine.forget(rec["id"])
-        self.engine.allow_upgrade(old)
-        self.engine.hold(6.0)
+        if not hires:
+            self.engine.allow_upgrade(old)
+            self.engine.hold(6.0)
         return True
 
     def _retry_or_settle(self, rec: dict) -> bool:

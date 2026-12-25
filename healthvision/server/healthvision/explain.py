@@ -206,12 +206,26 @@ def say_result(rec: dict, detail: str = "short") -> str:
             return ("EKG okundu. " + (f"Doğrulanması gereken {_NUM.get(n, n)} bulgu mevcut." if n else "Eşiği geçen bulgu yok; bu, EKG'nin normal olduğu anlamına gelmez.")
                     + assumed + " Ayrıntıları uygulamada inceleyebilirsiniz.")
         t = (f"Kalp hızı {m['hr']:.0f}. " if m["hr"] else "") + _spoken(e["rhythm"]) + ". "  # vizitte once sonuc: giris cumlesi yok
+        # Akut koroner sendrom yonunden onemli bulgular (ST sapmasi, infarkt deseni) EN BASTA soylenir. Bulgu yoksa
+        # "yok" DENMEZ: ST yukselmesi olcutunun etiketli veride duyarliligi ~%4 (ecg.pipeline._st); susmak guvence degildir.
+        acs = [f for f in e["findings"] if f.get("group") == "st" or f.get("key") in ("IMI", "ASMI")]
+        if acs:
+            t += "Akut koroner sendrom yönünden dikkat: " + _join([_spoken(f["name"]) for f in acs[:3]]) + ". "
+        keys = {f.get("key") for f in e["findings"]}
+        ax = m.get("axis_deg")
+        if ax is not None and not keys & {"LAD", "RAD"}:
+            t += "Aks normal. " if -30 <= ax <= 90 else f"Aks {ax:.0f} derece. "
         iv = [f"{nm} {m[k]:.0f}" for k, nm in (("pr_ms", "PR"), ("qrs_ms", "QRS"), ("qt_ms", "QT"), ("qtc_fridericia", "QTc")) if m.get(k)]
         if iv:
             t += ", ".join(iv) + " milisaniye. "
-        t += (f"{_NUM.get(n, n).capitalize() if n in _NUM else n} bulgu: " + _join([_spoken(f["name"]) for f in e["findings"][:5]]) + "." if n
-              else "Eşiği geçen bulgu yok; bu, EKG'nin normal olduğu anlamına gelmez.")
-        return t + assumed
+        if m.get("qrs_ms") and "WIDE_QRS" not in keys:
+            t += "QRS dar. "
+        rest = [f for f in e["findings"] if f not in acs]
+        if rest:
+            t += ("Diğer bulgular: " if acs else f"{_NUM.get(len(rest), len(rest)).capitalize() if len(rest) in _NUM else len(rest)} bulgu: ") + _join([_spoken(f["name"]) for f in rest[:5]]) + "."
+        elif not acs:
+            t += "Eşiği geçen bulgu yok; bu, EKG'nin normal olduğu anlamına gelmez."
+        return t.strip() + assumed
     if rec["kind"] == "lab":
         rs = rec["lab"]["results"]
         if not rs:

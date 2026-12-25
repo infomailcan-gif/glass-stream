@@ -216,7 +216,7 @@ async def capture_photo(cid: str, req: Request):
 
 @app.post("/api/capture/{cid}/failed")
 def capture_failed(cid: str):
-    hub.engine.photo_failed(cid)
+    hub.photo_failed(cid)
     return {"ok": True}
 
 
@@ -493,7 +493,7 @@ async def ws_mobile(ws: WebSocket):
             elif t == "session":
                 session_start(b.get("source", "phone")) if b.get("on") else session_stop()
             elif t == "photo_failed" and b.get("id"):
-                hub.engine.photo_failed(b["id"])
+                hub.photo_failed(b["id"])
     except (WebSocketDisconnect, RuntimeError, ValueError):
         pass
     finally:
