@@ -99,7 +99,7 @@ class CaptureEngine:
             self._recheck, self._captured_at = None, float("-inf")
             self._misses, self._last_box, self._last_seen, self._moved = 0, None, 0.0, False
             self._since, self._req_at = None, None  # belgenin ilk gorulme ve foto isteme ani
-            self._photo, self._photo_tries, self._hold_until = None, 0, float("-inf")
+            self._photo, self._photo_tries, self._hold_until, self._hold_area = None, 0, float("-inf"), None
             self._areas: dict[str, float] = {}  # kayit -> yakalama anindaki kutu alani (kareye oranla)
             self._upgrade: dict[str, float] = {}  # yaklasilinca yeniden cekilebilecek (sinirli okunan) EKG'ler
             self.probe: tuple[str, float, str, float] | None = None  # yoklama fotografi bekleniyor: (id, son an, ipucu, baslangic)
@@ -163,7 +163,11 @@ class CaptureEngine:
             if self.pending:
                 return {**out, "state": "capturing"}
             if now < self._hold_until:
-                return {**out, "state": "stabilizing"}
+                # "Okunamadi, yaklasin" denildi ve hekim yaklasti (belge kadrajda belirgin buyudu): beklemeyi kes
+                if self._hold_area and self._area(det.box) >= 1.25 * self._hold_area:
+                    self._hold_until = float("-inf")
+                else:
+                    return {**out, "state": "stabilizing"}
 
             cand = Candidate(jpeg, img, det, q, now)
             if self.best is None or now - self.best.time > 1.5 or q.score > self.best.quality.score:
@@ -346,9 +350,13 @@ class CaptureEngine:
                 self._upgrade[cid] = self._areas[cid]
 
     def hold(self, seconds: float) -> None:
-        """Okunamayan belgeden sonra kisa bekleme: ayni kareyi art arda cekip durmasin."""
+        """Okunamayan belgeden sonra kisa bekleme: ayni kareyi art arda cekip durmasin.
+
+        Bekleme, belge kadrajda 1,25 kat buyurse (yaklasilirsa) erken biter: yeni goruntu farklidir.
+        """
         with self._lock:
             self._hold_until = self.clock() + seconds
+            self._hold_area = self._area(self._last_box) if self._last_box and self.clock() - self._last_seen < 1.0 else None
 
     def _finish(self, cid: str, best: Candidate, photo, note: str | None = None) -> None:
         now = self.clock()

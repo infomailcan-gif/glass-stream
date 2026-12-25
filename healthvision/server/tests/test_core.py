@@ -628,6 +628,29 @@ def test_hold_delays_recapture_after_failed_read():
     assert len(r.caps) == 2
 
 
+def test_coming_closer_ends_the_hold_early():
+    """'Okunamadi, yaklasin' denildikten sonra yaklasilirsa 8 sn beklenmez; ayni uzaklikta beklenir."""
+    doc = page(1)
+
+    def show(r, k, sec):
+        im = np.full((1280, 1800, 3), 90, np.uint8)
+        box = (0.5 - k / 2, 0.5 - k / 2, 0.5 + k / 2, 0.5 + k / 2)
+        x0, y0, x1, y1 = int(box[0] * 1800), int(box[1] * 1280), int(box[2] * 1800), int(box[3] * 1280)
+        im[y0:y1, x0:x1] = cv2.resize(doc, (x1 - x0, y1 - y0))
+        for _ in range(int(sec * 8)):
+            r.t += 0.125
+            r.e.on_frame(b"x", im, [Detection("ecg", 0.9, box)])
+
+    for k2, want in ((0.5, 1), (0.52, 1), (0.6, 2)):  # ayni, %8 buyuk (titreme), %44 buyuk (yaklasti)
+        r = Rig()
+        show(r, 0.5, 2)
+        assert len(r.caps) == 1
+        r.e.forget(r.caps[0].id)
+        r.e.hold(8.0)
+        show(r, k2, 2)
+        assert len(r.caps) == want, k2
+
+
 def test_fingerprint_separates_same_template_different_values():
     a, b = page(1), page(1)
     b[:, 450:] = page(9)[:, 450:]  # ayni sablon, farkli sonuc sutunu
