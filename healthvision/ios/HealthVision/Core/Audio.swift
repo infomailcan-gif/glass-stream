@@ -34,9 +34,9 @@ final class AudioRouter {
     }
     // Ses yolu degisince (gozluk baglandi / ayrildi, kategori degisti) motor kendiliginden durur: yeniden kur
     NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: nil, queue: .main) { [weak self] n in
-      let changed = n.object as AnyObject?
+      let changed = (n.object as AnyObject?).map { ObjectIdentifier($0) }
       Task { @MainActor in
-        guard let self, let line = self.line, changed === line else { return }
+        guard let self, let line = self.line, changed == ObjectIdentifier(line) else { return }
         self.stopLine()
         try? await Task.sleep(nanoseconds: 300_000_000)
         self.startLine()
@@ -74,7 +74,9 @@ final class AudioRouter {
       let input = e.inputNode
       let f = input.outputFormat(forBus: 0)
       if f.sampleRate > 0, f.channelCount > 0 {
-        input.installTap(onBus: 0, bufferSize: 4096, format: f) { @Sendable _, _ in }  // veri kullanilmaz
+        // format: nil -> dugumun o anki bicimi. Acik bicim vermek, yol tam o sirada degisirse (telefon mikrofonu ->
+        // gozluk HFP) "format mismatch" istisnasiyla uygulamayi cokertir.
+        input.installTap(onBus: 0, bufferSize: 4096, format: nil) { @Sendable _, _ in }  // veri kullanilmaz
         lineTapped = true
       }
     }
