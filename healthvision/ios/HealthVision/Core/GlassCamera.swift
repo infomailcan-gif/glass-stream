@@ -36,6 +36,7 @@ final class GlassCamera {
   @ObservationIgnored private var restarts = 0
   @ObservationIgnored private var photoGen = 0
   @ObservationIgnored let stats = FrameStats()
+  @ObservationIgnored let liveQuality = LiveQuality()
   // 12 MP fotograf (SDK'nin ayri Photo yolu)
   var detailProgress: Double?  // aktarim orani (0-1); nil: cekim yok
   @ObservationIgnored private var photoState: PhotoState = .stopped
@@ -251,9 +252,10 @@ final class GlassCamera {
       }.store(in: streamBag)
       let sink = onFrame
       let stats = self.stats
+      let quality = liveQuality
       let previewLimit = RateLimit(30)  // onizleme gelen her kareyi gosterir (eskiden 12 ile sinirliydi: takilma hissi)
       st.videoFramePublisher.listen { [weak self] f in
-        guard let img = f.makeUIImage(), let jpeg = img.jpegData(compressionQuality: 0.6) else { return }
+        guard let img = f.makeUIImage(), let jpeg = img.jpegData(compressionQuality: quality.value) else { return }
         sink?(jpeg)
         stats.add(Int(img.size.width * img.scale), Int(img.size.height * img.scale))
         if previewLimit.allow() { Task { @MainActor in self?.preview = img } }

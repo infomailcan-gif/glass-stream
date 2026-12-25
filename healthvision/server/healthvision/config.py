@@ -33,7 +33,7 @@ class VisitSettings(BaseModel):
     neural_min_vram_mb: int = 700  # bos VRAM bunun altindaysa sinir aglari CPU'da calisir (EKG iscisine dokunulmaz)
     # Zamanlama
     max_patients: int = Field(3, ge=1, le=6)  # ayni anda olculen kisi
-    person_every: int = Field(3, ge=1, le=15)  # YOLO kac karede bir
+    person_every: int = Field(5, ge=1, le=15)  # YOLO kac karede bir
     queue_frames: int = Field(30, ge=4, le=120)  # sinirli kuyruk: dolunca en eski kare atilir
     ocr_every_s: float = 1.2
     ocr_whole_s: float = 3.5  # ekran bulunamadiysa kadrajin tamamini okuma araligi

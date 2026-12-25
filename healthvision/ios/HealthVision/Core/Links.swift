@@ -188,6 +188,18 @@ final class FrameStats: @unchecked Sendable {
 }
 
 /// Saniyede en fazla N kez izin verir
+/// Canli karenin JPEG kalitesi. Nabiz, ten renginde binde birkaclik degisimdir ve sikistirma onu siler: Vizit'te yuksek.
+final class LiveQuality: @unchecked Sendable {
+  static let scan: CGFloat = 0.6
+  static let visit: CGFloat = 0.92
+  private let lock = NSLock()
+  private var q = LiveQuality.scan
+  var value: CGFloat {
+    get { lock.lock(); defer { lock.unlock() }; return q }
+    set { lock.lock(); q = newValue; lock.unlock() }
+  }
+}
+
 final class RateLimit: @unchecked Sendable {
   private let lock = NSLock()
   private var last = Date.distantPast

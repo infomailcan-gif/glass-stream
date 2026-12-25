@@ -39,6 +39,27 @@ def test_no_number_when_short_moving_or_in_step_rhythm():
     assert sig.heart_rate(t, x, nn={"rhythmformer": (60, 0.8)}).level == "preliminary"  # model uyusmuyor
 
 
+def test_nearest_estimate_is_low_confidence_and_from_the_signal():
+    for bpm in (64, 138):  # normal nabza cekilmez
+        b, (t, x) = sig.HrBelief(), skin(bpm, 30, amp=0.0012, noise=0.0012)
+        for now in np.arange(8, 30, 0.7):
+            k = (t <= now) & (t > now - 14)
+            e = sig.heart_rate(t[k], x[k], motion=0.1)  # gecerli olcum yolu kapali
+            assert e.value is None
+            b.update(now, e)
+            b.fill(e)
+        assert e.level == "low" and abs(e.value - bpm) <= 4 and e.confidence <= 0.3 and e.reason == "hareket"
+    e = sig.heart_rate(t[:8], x[:8])
+    assert b.fill(e).value is None  # yeni goruntu yoksa eski tahmin tekrarlanmaz
+
+
+def test_low_estimate_is_spoken_as_uncertain():
+    a = Announcer()
+    assert a.step(0, person(1, 88, "low"), {})[1] is None
+    assert a.step(9, person(1, 88, "low"), {})[1] == ("Kesin değil, en yakın nabız 88.", "visit:low")
+    assert a.step(20, person(1, 90, "low"), {})[1] is None and a.step(40, person(1, 90, "low"), {})[1][1] == "visit:low"
+
+
 def test_gap_is_not_stitched():
     t, x = skin(90)
     t = t.copy()

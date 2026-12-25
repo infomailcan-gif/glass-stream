@@ -25,18 +25,20 @@ class Patient:
 
     def __init__(self, tid: int, t: float) -> None:
         self.id, self.born = tid, t
-        self.rgb: deque = deque(maxlen=900)  # (t, 3x3 RGB)
+        self.rgb: deque = deque(maxlen=900)  # (t, 4x3 RGB: alin, iki yanak, yuzun tamami)
         self.chest: deque = deque(maxlen=1200)  # (t, gogus, karin) birikimli yer degistirme
         self.face_clip: deque = deque(maxlen=330)  # (t, 128x128 RGB)
         self.body_clip: deque = deque(maxlen=700)
         self.shift: deque = deque(maxlen=900)  # (t, yuzun kameraya gore hareketi / yuz genisligi)
         self.lm: np.ndarray | None = None
+        self.skin_lm: tuple[float, int, np.ndarray] | None = None  # (t, yon, titremesi sondurulmus noktalar)
         self.face_box = self.body_box = None
         self.face_t = self.pose_t = self.want_t = -1e9
         self.turn, self.miss = 0, 0
         self.torso: tuple | None = None
         self.acc = np.zeros(2)
         self.hr, self.rr = sig.Estimate(reason="kisa"), sig.Estimate(reason="kisa")
+        self.belief = sig.HrBelief()
         self.last: dict[str, tuple[float, sig.Estimate]] = {}  # son GECERLI olcum ve zamani
         self.nn: dict[str, tuple[float, float, float]] = {}  # ad -> (deger, kalite, zaman)
         self.est_t = -1e9
@@ -97,7 +99,7 @@ class VisitEngine:
             for tr in (*self.people.tracks, *self.screens.tracks):
                 tr.kf.x *= k
             for p in self.pat.values():
-                p.lm, p.torso, p.face_box, p.body_box = None, None, None, None
+                p.lm, p.torso, p.face_box, p.body_box, p.skin_lm = None, None, None, None, None
             self.prev = None
         M, mag = self.motion.step(t, gray, [k.box for k in self.people.tracks])
         c = self._took("motion", c)
@@ -149,7 +151,7 @@ class VisitEngine:
             del self.pat[i]  # iz bitti: olcum gecmisi ve kirpintilar bellekten silinir
 
     def _face(self, t: float, img: np.ndarray, p: Patient, k: Track, rank: int) -> None:
-        from .vision import skin_means
+        from .vision import skin_means, whole_face
 
         if not self.cfg["face_model"]:
             return
@@ -197,7 +199,15 @@ class VisitEngine:
         p.face_px = float(min(x2 - x1, y2 - y1))
         if p.face_px < MIN_FACE:
             return
-        rgb, used = skin_means(img, lm)
+        # Nokta titremesi ten bolgesini her karede oynatip sahte dalga uretir: yuz durgunken sondurulur, hareket edince izlenir
+        s = lm
+        if p.skin_lm is not None and t - p.skin_lm[0] < 0.6 and p.skin_lm[1] == turn:
+            old = p.skin_lm[2]
+            a = float(np.clip(np.median(np.hypot(*(lm - old).T)) / max(20.0, x2 - x1) / 0.04, 0.08, 1.0))
+            s = a * lm + (1 - a) * old
+        p.skin_lm = (t, turn, s)
+        rgb, used = skin_means(img, s)
+        rgb = np.vstack([rgb, whole_face(img, s)])
         if np.isfinite(rgb).all(1).sum() >= 2 and used > 0.5:
             rgb = np.where(np.isfinite(rgb), rgb, np.nanmean(rgb, 0))
             p.rgb.append((t, rgb))
@@ -308,14 +318,17 @@ class VisitEngine:
     # ------------------------------------------------------------ tahmin
     def _estimate(self, t: float, p: Patient) -> None:
         p.est_t = t
-        t0 = t - 14
+        t0 = t - sig.HrRules.window_s
         cad = self.motion.cadence(t0, t)
         if len(p.rgb) >= 10 and t - p.rgb[-1][0] < 1.0:
             a = [x for x in p.rgb if x[0] >= t0]
             tt = np.array([x[0] for x in a])
             shift = [x[1] for x in p.shift if x[0] >= t - 6]
             mot = max(self.motion.level(t - 6, t), 0.12 * float(np.median(shift)) if shift else 0.0)
-            p.hr = sig.heart_rate(tt, np.array([x[1] for x in a]), cad, mot, p.fresh_nn(t, ("rhythmformer",), 6))
+            nn = p.fresh_nn(t, ("rhythmformer",), 6)
+            p.hr = sig.heart_rate(tt, np.array([x[1] for x in a]), cad, mot, nn)
+            p.belief.update(t, p.hr, nn.get("rhythmformer"))
+            p.belief.fill(p.hr)
         else:
             p.hr = sig.Estimate(reason="yuz_yok" if p.lm is None else "uzak" if p.face_px < MIN_FACE else "isik")
         c = [x for x in p.chest if x[0] >= t - 30]
@@ -324,6 +337,8 @@ class VisitEngine:
             ok = np.isfinite(a[:, 1])
             p.rr = sig.respiration(a[ok, 0], a[ok, 1:], self.motion.cadence(t - 30, t), self.motion.level(t - 15, t),
                                    p.fresh_nn(t, ("bigsmall", "cliffphys"), 10))
+            if p.rr.value is None and p.rr.reason in ("zayif_sinyal", "az_dongu"):
+                p.rr.value, p.rr.level, p.rr.confidence = round(p.rr.best, 1), "low", min(0.3, p.rr.confidence)
         else:
             p.rr = sig.Estimate(reason="govde_yok")
         for k, e in (("hr", p.hr), ("rr", p.rr)):

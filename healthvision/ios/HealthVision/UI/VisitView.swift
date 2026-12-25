@@ -16,7 +16,7 @@ struct VisitReading: Decodable, Equatable {
   var status: String {
     let why = reason.map { VisitReading.why[$0] ?? $0 }
     if value == nil { return "Yetersiz" + (why.map { " · \($0)" } ?? "") }
-    return level == "valid" ? "Geçerli kamera tahmini" : "Ön tahmin, kesin değil" + (why.map { " · \($0)" } ?? "")
+    return level == "valid" ? "Geçerli kamera tahmini" : (level == "low" ? "En yakın tahmin, düşük güven" : "Ön tahmin, kesin değil") + (why.map { " · \($0)" } ?? "")
   }
   static let why = [
     "kisa": "sinyal toplanıyor", "kesintili": "görüntü kesik kesik", "hareket": "hareket fazla", "adim": "adım ritmiyle çakışıyor", "zayif_sinyal": "sinyal zayıf",

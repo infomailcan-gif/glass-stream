@@ -27,6 +27,7 @@ from .config import save_settings, settings
 from .conversation import trend
 from .explain import lab_explanation
 from .hub import Hub
+from .net import keep_listening
 from .speech import VoiceSession
 
 WEB = Path(__file__).resolve().parents[1] / "web"
@@ -615,6 +616,7 @@ async def serve() -> None:
     panel = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=settings.panel_port, lifespan="off", **common))
     print(f"HealthVision AI {__version__}\n  Panel   : http://127.0.0.1:{settings.panel_port}\n  Telefon : " +
           ", ".join(f"{a}:{settings.tls_port}" for a in lan_addresses()) + "\n  Durdurmak icin Ctrl+C", flush=True)
+    keep_listening(asyncio.get_running_loop(), lambda **k: hub.trace.log("accept_dropped", **k))
     t = asyncio.create_task(tls.serve())
     while not tls.started and not t.done():
         await asyncio.sleep(0.05)

@@ -32,7 +32,9 @@ final class AppModel {
   var streamH = 0
   var scanning = false
   var scanStarted: Date?
-  var visiting = false  // Vizit: EKG taramasi kapali, nabiz olculuyor
+  var visiting = false {  // Vizit: EKG taramasi kapali, nabiz olculuyor
+    didSet { glass.liveQuality.value = visiting ? LiveQuality.visit : LiveQuality.scan }
+  }
   var visit: VisitState?
   var lastPhoto: UIImage?
   var phase: String?  // yakalama asamasi metni

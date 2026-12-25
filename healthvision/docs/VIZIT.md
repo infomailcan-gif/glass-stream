@@ -11,7 +11,8 @@ Panelde (`http://127.0.0.1:8101`) ya da iPhone uygulamasında **Vizit** düğmes
 | Yeşil | Geçerli kamera tahmini: en az 8 sn sinyal, yöntemler uyuşuyor |
 | Sarı, `~` | Ön tahmin (3 sn'den sonra). Seslendirilmez |
 | Mavi | Hasta monitöründen okunan değer. Hastaya atanmaz |
-| Gri, `—` | Yetersiz; nedeni yanında yazar |
+| Turuncu, `~` | En yakın tahmin, **düşük güven**: sinyal geçerli ölçüme yetmedi. "Kesin değil, en yakın nabız …" diye okunur. Yanlış olabilir; doğruluğu ölçülmedi. iPhone'da sarı ve "ön tahmin, kesin değil" yazar |
+| Gri, `—` | Değer yok: yüz görünmüyor ya da 4 sn'den az görüntü var |
 
 En iyi sonuç için yüz kadrajda en az 40 piksel genişlikte (yaklaşık 1-2 m) ve ışık yeterli olmalı.
 

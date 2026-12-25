@@ -9,6 +9,7 @@ Ilkeler:
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
+from functools import lru_cache
 
 import numpy as np
 from scipy.signal import butter, sosfiltfilt
@@ -38,13 +39,16 @@ def resample(t: np.ndarray, x: np.ndarray, fs: float = FS) -> np.ndarray:
     return np.stack([np.interp(tt, t, x[:, i]) for i in range(x.shape[1])], 1)
 
 
+@lru_cache(maxsize=12)
+def _basis(n: int, fs: float, lo_bpm: float, hi_bpm: float, step: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    f = np.arange(lo_bpm, hi_bpm + step / 2, step)
+    return f, np.exp(-2j * np.pi * np.outer(f / 60, np.arange(n) / fs)), np.hanning(n + 2)[1:-1]
+
+
 def spectrum(x: np.ndarray, fs: float, lo_bpm: float, hi_bpm: float, step: float = 0.5) -> tuple[np.ndarray, np.ndarray]:
     """Hann pencereli guc spektrumu; dogrudan istenen /dk izgarasinda, bant ici toplami 1."""
-    f = np.arange(lo_bpm, hi_bpm + step / 2, step)
-    n = np.arange(len(x))
-    w = np.hanning(len(x) + 2)[1:-1]
-    y = (x - x.mean()) * w
-    p = np.abs(np.exp(-2j * np.pi * np.outer(f / 60, n / fs)) @ y) ** 2
+    f, b, w = _basis(len(x), fs, lo_bpm, hi_bpm, step)
+    p = np.abs(b @ ((x - x.mean()) * w)) ** 2
     return f, p / (p.sum() + 1e-12)
 
 
@@ -97,7 +101,7 @@ class HrRules:
 
     fast_s: float = 3.0  # on tahmin icin en az kesintisiz sure
     valid_s: float = 8.0  # gecerli olcum icin en az toplam sure
-    window_s: float = 14.0  # adaptif pencerenin ust siniri
+    window_s: float = 20.0  # adaptif pencerenin ust siniri (uzun pencere: daha net tepe, daha az ziplama)
     fast_snr: float = 0.34
     valid_snr: float = 0.36
     agree_bpm: float = 6.0  # POS, CHROM ve yuz bolgeleri arasi en cok fark
@@ -111,7 +115,7 @@ class HrRules:
 @dataclass
 class Estimate:
     value: float | None = None
-    level: str = "none"  # none | preliminary | valid
+    level: str = "none"  # none | low (en yakin tahmin, dusuk guven) | preliminary | valid
     reason: str | None = None  # deger yoksa ya da on tahminde kaldiysa neden
     quality: float = 0.0  # 0-1 sinyal kalitesi (tepe cevresindeki guc payi)
     confidence: float = 0.0  # 0-1 guvenilirlik (kalite + yontem uyumu + sure)
@@ -150,9 +154,6 @@ def heart_rate(t: np.ndarray, rgb: np.ndarray, cadence: list[tuple[float, float]
     if e.seconds < rules.fast_s:
         e.reason = "kisa"
         return e
-    if motion > rules.motion_max:
-        e.reason = "hareket"
-        return e
     f = None
     acc: dict[str, np.ndarray] = {}
     halves: list[np.ndarray] = []
@@ -161,8 +162,9 @@ def heart_rate(t: np.ndarray, rgb: np.ndarray, cadence: list[tuple[float, float]
         tt, x = t[s], rgb[s]
         dur = float(tt[-1] - tt[0])
         r = resample(tt, x).reshape(-1, x.shape[1], 3)
-        mean = r.mean(1)
-        for name, y in (("pos", pos(mean, FS)), ("chrom", chrom(mean, FS)), *((f"pos{i}", pos(r[:, i], FS)) for i in range(r.shape[1]))):
+        mean = r[:, :3].mean(1)  # alin + yanaklar; 4. bolge (yuzun tamami) iki yontemle ayri oy verir
+        whole = [("chrom3", chrom(r[:, 3], FS))] if r.shape[1] > 3 else []
+        for name, y in (("pos", pos(mean, FS)), ("chrom", chrom(mean, FS)), *((f"pos{i}", pos(r[:, i], FS)) for i in range(r.shape[1])), *whole):
             if not np.any(y):
                 continue
             y = bandpass(y, FS, *HR_BAND)
@@ -179,6 +181,15 @@ def heart_rate(t: np.ndarray, rgb: np.ndarray, cadence: list[tuple[float, float]
     # Ana spektrum: yontem ve bolgelerin carpimsal ortalamasi. Tek bolgede / yontemde gorulen parazit tepesi soner.
     fused = np.exp(np.mean([np.log(v + 1e-5) for v in acc.values()], 0))
     fused /= fused.sum()
+    # En yakin tahmin (HrBelief) icin: adim ritmi ve katlari BASTIRILIR ama silinmez. Silinince, adimla cakisan gercek
+    # nabiz da kayboluyor ve tahmin alakasiz bir tepeye (ornegin 160) sicriyordu.
+    e.spec = fused.copy()
+    for c, _ in cadence:
+        for k, w in ((0.5, 0.5), (1.0, 0.15), (2.0, 0.5)):
+            e.spec[np.abs(f - c * k) <= rules.cadence_bpm] *= w
+    if motion > rules.motion_max:
+        e.reason = "hareket"
+        return e
     top = peaks_of(f, fused, 3)
     bpm, share = top[0]
     e.methods = {k: round(peaks_of(f, v, 1)[0][0], 1) for k, v in acc.items()}
@@ -213,6 +224,67 @@ def heart_rate(t: np.ndarray, rgb: np.ndarray, cadence: list[tuple[float, float]
     else:
         e.level, e.reason = "valid", None
     return e
+
+
+class HrBelief:
+    """Sinyal gecerli olcume yetmediginde EN YAKIN nabiz: olculen spektrumlarin zaman icinde biriktirilmis hali.
+
+    "Normal nabiz" varsayimi YOKTUR: sayi yalnizca goruntudeki sinyalden gelir, tasikardi 80'e cekilmez. Sonuc her
+    zaman "low" duzeyindedir; gecerli olcum yerine gecmez ve oyle gosterilmez.
+    """
+
+    MIN_S = 4.0
+    TAU_S = 30.0  # gecmisin unutulma suresi
+    SWITCH_S = 3.0  # farkli bir tepe bu kadar surmeden sayi degismez
+
+    def __init__(self) -> None:
+        self.f = np.arange(HR_BAND[0] * 60, HR_BAND[1] * 60 + 0.25, 0.5)
+        self.log, self.t = np.zeros(len(self.f)), None
+        self.shown: tuple[float, float] | None = None  # (deger, zaman) ekrandaki en yakin tahmin
+        self.good: tuple[float, float] | None = None  # (deger, zaman) son gecerli olcum
+        self.away: float | None = None  # tepe baska yere gectiginden beri
+
+    def update(self, t: float, e: Estimate, rf: tuple[float, float] | None = None) -> None:
+        spec = getattr(e, "spec", None)
+        if spec is None:
+            return
+        dt = 0.7 if self.t is None else min(10.0, max(0.05, t - self.t))
+        self.t = t
+        k = np.exp(-0.5 * (np.arange(-16, 17) / (4.0 * np.sqrt(dt))) ** 2)  # nabiz saniyede ~2/dk degisebilir
+        old = self.log * np.exp(-dt / self.TAU_S)
+        p = np.exp(old - old.max())
+        p = np.convolve(np.pad(p, 16, mode="edge"), k / k.sum(), mode="valid")
+        w = 0.3 if e.reason == "hareket" else 1.0
+        self.log = np.log(p + 1e-9) + w * np.log(spec / spec.max() + 0.02)
+        if rf and rf[1] >= HrRules.nn_min_q:
+            self.log += np.log(0.3 + np.exp(-0.5 * ((self.f - rf[0]) / 5) ** 2))
+        if e.level == "valid":  # gecerli olcum capadir: sinyal kisa sure zayiflarsa tahmin onun yakininda kalir
+            self.log += np.log(0.1 + np.exp(-0.5 * ((self.f - e.value) / 5) ** 2))
+
+    def fill(self, e: Estimate) -> Estimate:
+        """Deger yoksa en yakin tahmini yazar; neden (reason) korunur. Ekrandaki sayi yumusak degisir."""
+        if e.level == "valid" and self.t is not None:
+            if self.good and self.t - self.good[1] <= 6 and abs(e.value - self.good[0]) <= 6:
+                e.value = round(0.5 * e.value + 0.5 * self.good[0], 1)
+            self.good = self.shown = (e.value, self.t)
+            self.away = None
+        if e.value is None and self.t is not None and getattr(e, "spec", None) is not None and e.seconds >= self.MIN_S:
+            p = np.exp(self.log - self.log.max())
+            v = float(self.f[int(np.argmax(p))])
+            if self.shown and self.t - self.shown[1] <= 12:
+                old = self.shown[0]
+                if abs(v - old) <= 8:
+                    v, self.away = old + 0.35 * (v - old), None
+                else:
+                    self.away = self.t if self.away is None else self.away
+                    if self.t - self.away < self.SWITCH_S:
+                        v = old
+                    else:
+                        self.away = None
+            self.shown = (v, self.t)
+            e.value, e.level = round(v, 1), "low"
+            e.confidence = round(min(0.3, 0.3 * float(p[np.abs(self.f - v) <= 6].sum() / p.sum())), 3)
+        return e
 
 
 # ---------------------------------------------------------------- solunum
@@ -269,7 +341,7 @@ def respiration(t: np.ndarray, chest: np.ndarray, cadence: list[tuple[float, flo
     for k, v in (nn or {}).items():
         e.methods[k] = round(v[0], 1)
         others.append(v[0])
-    e.quality = round(share, 3)
+    e.quality, e.best = round(share, 3), rate
     if near_cadence(rate, [c for c in cadence if c[0] <= 45], 2.0):
         e.reason = "adim"
         return e
