@@ -40,6 +40,9 @@ def csv_bytes(rows: list[list]) -> bytes:
     return ("﻿" + b.getvalue()).encode("utf-8")  # Excel Turkce karakterleri dogru acsin
 
 
+LIVE_OCR_WAIT_S = 2.0  # canli taramada sinyal ciktiktan sonra yazi okumasi en cok bu kadar beklenir (olagan gecikme 0,3-1,2 sn)
+
+
 class Pipeline:
     def __init__(self, archive: Archive, ocr: Worker, ecg: Worker, emit: Callable[[str, dict], None], on_failed: Callable[[str], None]) -> None:
         self.ar, self.ocr, self.ecg, self.emit, self.on_failed = archive, ocr, ecg, emit, on_failed
@@ -120,7 +123,12 @@ class Pipeline:
         t_dig = time.perf_counter()
         dig = self.ecg.call("digitize", cap.id, cap.data, cap.box, timeout=180)
         rec["timing"]["digitize_ms"] = int((time.perf_counter() - t_dig) * 1000)
-        t.join()
+        # Yazi okumasi BEKLENIR: kagit hizi (25 / 50 mm/sn) oradan gelir. Beklemeden 25 varsayildiginda 50 mm/sn
+        # cekilmis EKG'de kalp hizi YARIYA iniyor (benzetim 2026-12-25: gercek 84, okunan 42). Canli taramada
+        # bekleme sinirlidir: takilan / mesgul OCR sonucu 90 sn'ye kadar tutuyordu; sure dolarsa hiz varsayilir
+        # ve bu hem kartta hem anonsta soylenir.
+        t.join(LIVE_OCR_WAIT_S if cap.source in ("dat_photo", "video_frame") else None)
+        box.setdefault("lines", [])
         rec["timing"]["ocr_ms"] = box.get("ocr_ms")
         self.ar.put_file(cap.id, "corrected.jpg", dig["aligned"])
         self._save_signal(cap.id, dig["rows"], dig["segments"])

@@ -75,13 +75,17 @@ class CaptureEngine:
     PROBE_AFTER_S = 1.0  # ipucu bu kadar surerse yokla
     PROBE_CONF = 0.5  # yoklama fotografinda tek kanit fotograftir: belge bu guvenle gorulmeli
     PROBE_BACKOFF_S = (6.0, 12.0, 20.0)  # bos yoklamadan sonra ayni ipucu icin bekleme (pil / yayin takilmasi)
-    PROBE_AGAIN_S = 15.0  # yoklamayla okunan belge yayinda gorunmedigi icin ekran arada yeniden yoklanir
+    # Yoklamayla okunan belge yayinda gorunmedigi icin ekran arada yeniden yoklanir. 15 sn iken hekim sonucu
+    # dinlerken arkada surekli deklansor sesi duyuyordu (gercek oturum 2026-12-25); baska yere bakip donunce
+    # ipucu sifirlandigi icin yeni belge yine 1 sn'de yoklanir.
+    PROBE_AGAIN_S = 40.0
 
     def __init__(self, cfg: Settings, on_request_photo: Callable[[str], bool], on_capture: Callable[[Capture], None],
                  on_event: Callable[[str, dict], None], new_id: Callable[[str], str], clock: Callable[[], float] = time.time,
-                 can_photo: Callable[[], bool] | None = None) -> None:
+                 can_photo: Callable[[], bool] | None = None, busy: Callable[[], bool] | None = None) -> None:
         self.cfg, self.clock = cfg, clock
         self.can_photo = can_photo or (lambda: False)  # telefon fotograf cekebiliyor mu (kare yerine foto analiz edilir)
+        self.busy = busy or (lambda: False)  # analiz suruyor / sonuc okunuyor: bu sirada fotograf istenmez
         self.request_photo, self.on_capture, self.on_event, self.new_id = on_request_photo, on_capture, on_event, new_id
         self._lock = threading.RLock()
         self.recent: deque[tuple[Fingerprint, str, float]] = deque(maxlen=24)  # son belgeler
@@ -160,8 +164,12 @@ class CaptureEngine:
                     self.latched = (self.latched[0], now)
                     return {**out, "state": "done", "record": self.latched[0]}
 
-            if self.pending:
+            if self.pending or self.probe:
+                # Yoklama fotografi yoldayken ikinci istek telefonda hemen basarisiz oluyor ve bulanik video
+                # karesi analiz ediliyordu ("cok uzak" / "okunamadi"): yoldaki fotograf beklenir.
                 return {**out, "state": "capturing"}
+            if self.busy():
+                return {**out, "state": "stabilizing"}
             if now < self._hold_until:
                 # "Okunamadi, yaklasin" denildi ve hekim yaklasti (belge kadrajda belirgin buyudu): beklemeyi kes
                 if self._hold_area and self._area(det.box) >= 1.25 * self._hold_area:
@@ -228,7 +236,7 @@ class CaptureEngine:
         since = now if self._cue is None or now - self._cue[3] > 0.6 else self._cue[2]  # kesintiden sonra sure bastan
         self._cue = (kind, box, since, now)
         out = {"state": "searching", "hint": kind, "hint_box": box}
-        if not self.can_photo() or now < max(self._hold_until, self._probe_next) or now - since < self.PROBE_AFTER_S:
+        if not self.can_photo() or self.busy() or now < max(self._hold_until, self._probe_next) or now - since < self.PROBE_AFTER_S:
             return out
         cid = self.new_id("probe")
         if not self.request_photo(cid):

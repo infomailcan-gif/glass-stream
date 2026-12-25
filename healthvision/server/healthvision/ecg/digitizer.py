@@ -85,6 +85,65 @@ def verify_grid(profile: np.ndarray, mm_per_px: float) -> tuple[float, bool]:
     return mm_per_px, full > 0.3
 
 
+def grid_period_near(profile: np.ndarray, expect: float, tol: tuple[float, float] = (0.75, 1.3)) -> tuple[float, float]:
+    """Izgara profilinde `expect` piksel cevresindeki periyodu oz-iliskiyle ara. Doner: (periyot, guc); yoksa (0, 0).
+
+    Tepe pencerenin kenarindaysa (gercek tepe disarida) ya da yarisinda / ucte birinde de guclu bir tepe varsa
+    (bulunan sey bir ust katman) reddedilir.
+    """
+    p, n = profile.astype(np.float64), len(profile)
+    if not np.isfinite(expect) or expect < 8 or n < 6 * expect:
+        return 0.0, 0.0
+    k = int(2.2 * expect) | 1
+    p = p - np.convolve(np.pad(p, k // 2, mode="edge"), np.ones(k) / k, "valid")[:n]
+    p -= p.mean()
+
+    def ac(d: int) -> float:
+        x, y = p[:-d], p[d:]
+        return float((x * y).sum() / (np.sqrt((x**2).sum() * (y**2).sum()) + 1e-9))
+
+    lo, hi = max(4, int(expect * tol[0])), int(expect * tol[1]) + 1
+    v = np.array([ac(d) for d in range(lo, hi + 1)])
+    i = int(np.argmax(v))
+    if v[i] < 0.3 or i in (0, len(v) - 1):
+        return 0.0, 0.0
+    T = lo + i
+    for div in (2, 3):
+        d = int(round(T / div))
+        if d >= 4 and max(ac(x) for x in range(d - 1, d + 2)) > 0.6 * v[i]:
+            return 0.0, 0.0
+    a, b, c = v[i - 1], v[i], v[i + 1]  # tepeyi parabolle incelt (alt piksel)
+    den = a - 2 * b + c
+    return T + (0.5 * (a - c) / den if den < 0 else 0.0), float(b)
+
+
+PAGE_MM = 250.0  # 12 derivasyon ciktisinda izin kagittaki genisligi
+
+
+def page_scale(gx: np.ndarray, gy: np.ndarray, trace_px: int, page_mm: float = PAGE_MM) -> tuple[float, float] | None:
+    """Kendini duzeltme: ust kaynagin kare olcegi tutmadiginda olcegi sayfanin kendisinden yeniden bul.
+
+    12 derivasyon ciktisinda iz kagitta ~250 mm genistir (25 mm/sn'de 10 sn, 50 mm/sn'de 5 sn). Buradan
+    5 mm'lik karenin kac piksel olmasi gerektigi kestirilir ve izgara haritasinda O CEVREDE gercek bir periyot
+    aranir. Olcegi veren olculen izgara periyodudur; sayfa genisligi yalnizca hangi katmanin arandigini secer.
+    Izgara o cevrede periyodik degilse (sayfanin bir bolumu, serit kaydi, izgarasiz ekran) None doner ve
+    olcum yine reddedilir. Doner: (mm/piksel x, mm/piksel y).
+
+    Gercek oturum 2026-12-25: monitordeki tam sayfa EKG'de (iz ~900 piksel, 3,4 piksel/mm) ust kaynak
+    10-11 piksel/mm buluyor, 10 okumanin 8'i "okunamadi" ile bitiyordu.
+    """
+    expect = trace_px * 5.0 / page_mm
+    tx, vx = grid_period_near(gx, expect)
+    ty, vy = grid_period_near(gy, tx or expect)
+    if tx and ty and 0.8 < tx / ty < 1.25:
+        return 5.0 / tx, 5.0 / ty
+    if tx and vx >= 0.4 and not ty:
+        return 5.0 / tx, 5.0 / tx
+    if ty and vy >= 0.4 and not tx:
+        return 5.0 / ty, 5.0 / ty
+    return None
+
+
 class _Wrapped:
     """nn.Module gibi davranan ince sarmalayici (ust kaynak .eval() cagiriyor)."""
 
@@ -240,7 +299,8 @@ class Digitizer:
         aligned = cv2.cvtColor((np.clip(al, 0, 1) * 255).astype(np.uint8), cv2.COLOR_RGB2BGR)
         name, cost = out["layout_name"], float(out["signal"]["layout_matching_cost"])
         issues: list[str] = []
-        if mmx and mmy and not 0.8 < mmx / mmy < 1.25:  # kare izgarada iki eksen ayni olmali
+        suspect = bool(mmx and mmy and not 0.8 < mmx / mmy < 1.25)  # kare izgarada iki eksen ayni olmali
+        if suspect:
             issues.append("grid_scale_uncertain")
         empty = dict(layout=name, layout_cost=cost, px_per_mm=(1 / mmx if mmx else 0, 1 / mmy if mmy else 0), aligned=aligned,
                      ms=ms, device=device, resample=self.resample)
@@ -254,14 +314,35 @@ class Digitizer:
             valid = np.isfinite(rows).any(0)
         a, b = int(np.argmax(valid)), int(len(valid) - np.argmax(valid[::-1]))
         rows = rows[:, a:b]
+        # 12 derivasyon ciktilarinda iz ~250 mm genistir (25 mm/sn'de 10 sn, 50 mm/sn'de 5 sn). Cok disindaysa
+        # izgara olcegi yanlis olabilir: kalp hizi iki kat hatali cikar, bu yuzden sayi uretilmez (pipeline).
+        cols, wide = (self.layouts.get(name) or {}).get("layout", {}).get("cols", 1), rows.shape[1] * mmx
+        if suspect or (not okx and not 200 <= wide <= 300) or (cols >= 4 and not 190 <= wide <= 320):
+            fixed = page_scale(grid.sum(0), grid.sum(1), rows.shape[1])
+            if fixed:  # olcek sayfanin kendi izgarasindan yeniden bulundu
+                mmx, mmy = fixed
+                issues[:] = [i for i in issues if i != "grid_scale_uncertain"] + ["grid_scale_corrected"]
+                empty["px_per_mm"] = (1 / mmx, 1 / mmy)
+            elif suspect and okx and 200 <= wide <= 300:
+                # Iki eksen tutmuyor ama zaman ekseni iki bagimsiz kanitla dogru: izgara periyodu dogrulandi (okx)
+                # ve iz genisligi sayfa genisligine uyuyor. Dikey olcek yataya esitlenir (genlik zaten ayrica
+                # kazanc ister); kalp hizi ve sureler yatay olcekten gelir.
+                mmy = mmx
+                issues[:] = [i for i in issues if i != "grid_scale_uncertain"] + ["grid_scale_corrected"]
+                empty["px_per_mm"] = (1 / mmx, 1 / mmy)
+            elif not okx and cols >= 2 and cost <= 0.6 and rows.shape[1] >= 300:
+                # Izgara HIC dogrulanamiyor (bulanik / silik ekran fotografi) ama derivasyon yerlesimi TANINDI
+                # (cok sutunlu standart sayfa, yani sayfanin tamami kadrajda): iz genisligi 250 mm kabul edilir.
+                # Bu bir VARSAYIMDIR; pipeline yalnizca yaklasik kalp hizi ve ritim duzeni verir. Yerlesim
+                # taninmadiysa varsayim yapilmaz: buyutulmus yarim sayfada kalp hizi yari yariya yanlis cikar.
+                mmx = mmy = PAGE_MM / rows.shape[1]
+                issues[:] = [i for i in issues if i != "grid_scale_uncertain"] + ["scale_from_page_width"]
+                empty["px_per_mm"] = (1 / mmx, 1 / mmy)
+            elif not suspect:
+                issues.append("grid_scale_uncertain")
         # piksel -> mV (10 mm/mV) ve saniye (25 mm/sn)
         mv = -(rows - np.nanmedian(rows, axis=1, keepdims=True)) * mmy / 10.0
         dur = rows.shape[1] * mmx / 25.0
-        # 12 derivasyon ciktilarinda iz ~250 mm genistir (25 mm/sn'de 10 sn, 50 mm/sn'de 5 sn). Cok disindaysa
-        # izgara olcegi yanlis olabilir: kalp hizi iki kat hatali cikar, bu yuzden sayi uretilmez (pipeline).
-        cols, wide = (self.layouts.get(name) or {}).get("layout", {}).get("cols", 1), dur * 25
-        if (not okx and not 200 <= wide <= 300) or (cols >= 4 and not 190 <= wide <= 320):
-            issues.append("grid_scale_uncertain")
         n = int(dur * FS)
         if n < FS:
             return Digital(np.zeros((0, 0)), [], coverage=0.0, issues=["too_short"], **empty)

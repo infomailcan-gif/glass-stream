@@ -194,6 +194,23 @@ def robust_rate(r_times: list[float]) -> tuple[float | None, float | None]:
     return (round(hr, 1) if 25 <= hr <= 250 else None), round(1.4826 * float(np.median(np.abs(rr - med))) / med, 3)
 
 
+QRS_BLUR_MS = 175.0  # bulaniklik QRS'i ~175 / (piksel/mm) ms genisletir: 3,9'da +45 (eval_qrs_lowres), 6-9'da +15-25
+
+
+def coarse_qrs(qrs_ms: float | None, native_px_mm: float | None, beats: int, speed: float = 25.0) -> dict | None:
+    """Dusuk cozunurlukte QRS milisaniye olarak VERILMEZ; yalnizca kaba sinif: dar / sinirda / genis.
+
+    Olcum (eval_qrs_lowres, 3,9 piksel/mm, 18 EKG): ham deger medyan +45 ms genis; yanlilik dusulunce %75'i
+    +-15, %81'i +-25 ms icinde, uclar -69 / +39. Bu yuzden araya genis bir "sinirda" bandi konur (100-135):
+    dar bir QRS'e "genis" denmesi icin +35'ten fazla sapma gerekir. Uclarda -69 ms sapma da goruldu, yani
+    genis bir QRS "dar" cikabilir: sonuc "gorunuyor" diye soylenir, kesin olcum icin yaklasmak gerekir.
+    """
+    if not qrs_ms or not native_px_mm or native_px_mm < 2.8 or beats < 5:
+        return None
+    est = qrs_ms - QRS_BLUR_MS / native_px_mm * 25.0 / (speed or 25.0)  # bulaniklik piksel cinsindendir: 50 mm/sn'de yarisi kadar ms
+    return {"class": "narrow" if est < 100 else "wide" if est >= 135 else "borderline", "raw_ms": round(float(qrs_ms)), "est_ms": round(est)}
+
+
 def analyze(digital, lines: list[str], classifier=None, confirmed: dict | None = None, assume: bool = False, native_px_mm: float | None = None) -> dict:
     """digital: digitizer.Digital. confirmed: kullanicinin onayladigi {'speed','gain'}.
 
@@ -222,8 +239,11 @@ def analyze(digital, lines: list[str], classifier=None, confirmed: dict | None =
         cal.update(speed=25.0, source="assumed")  # kazanc varsayilmaz: genlik / ST olcumu yapilmaz
         out["issues"].append("calibration_assumed")
     assumed = cal["source"] == "assumed"
-    limited = bool(native_px_mm) and native_px_mm < LOWRES_PX_MM
+    # Olcek sayfa genisliginden VARSAYILDIYSA (digitizer: izgara hic dogrulanamadi) ayrinti olcumu yapilmaz
+    paged = "scale_from_page_width" in digital.issues
+    limited = paged or (bool(native_px_mm) and native_px_mm < LOWRES_PX_MM)
     gain_ok = cal["gain"] is not None
+    qrs_est = None
     rows, segs = recalibrate(digital.rows, digital.segments, cal["speed"], cal["gain"] or 10.0)
     m = measure(rows, segs)
     if not gain_ok:  # genlik olcumleri guvenilmez
@@ -233,6 +253,7 @@ def analyze(digital, lines: list[str], classifier=None, confirmed: dict | None =
         # Dusuk cozunurluk: QRS / QT sinirlari piksel boyutunun altinda; yalnizca hiz ve ritim duzeni verilir
         out["issues"].append("low_resolution")
         hr, cv = robust_rate(m.r_times)
+        qrs_est = coarse_qrs(m.qrs_ms, native_px_mm, m.beats, cal["speed"])
         m = replace(m, hr=hr, rr_ms=round(60000 / hr) if hr else None, rr_cv=cv, pr_ms=None, qrs_ms=None, qt_ms=None, qtc_bazett=None, qtc_fridericia=None,
                     axis_deg=None, p_present=None, premature=0, premature_wide=0, leads={})
     if m.quality < 0.6:
@@ -243,6 +264,8 @@ def analyze(digital, lines: list[str], classifier=None, confirmed: dict | None =
     # tasiyan 5 okumanin 4'u yanlisti (kalp hizi 6-15 /dk dusuk); eleyince kalan 111'de >10 hata 3 -> 1
     # (2026-12-25, uzaklik + parlama olcumu). Gercek duzensiz ritim tam okunan cizgide yine bildirilir.
     if limited and (digital.coverage < 0.7 or m.beats < 5 or (m.rr_cv or 0) > 0.35 or ((m.rr_cv or 0) > 0.22 and digital.coverage < 0.85)):
+        weak = True
+    if paged and m.beats < 6:  # 10 saniyelik sayfa varsayimi: 6'dan az atim (< 36/dk) varsayimi desteklemez
         weak = True
     if m.beats < 3 or weak:
         return {**out, "status": "insufficient", "message": "Yeterli sayıda kalp atımı güvenilir biçimde seçilemedi; ölçüm yapılmadı. EKG'ye daha yakından bakın."}
@@ -255,7 +278,7 @@ def analyze(digital, lines: list[str], classifier=None, confirmed: dict | None =
     cross = compare(m, model, device)
     rel = ("low" if limited or m.quality < 0.6 or digital.layout_cost > 0.6 or any(not c["agree"] for c in cross)
            else "high" if m.quality > 0.85 and cal["source"] and not assumed else "medium")
-    return {**out, "status": "ok", "limited": limited, "measures": asdict(m), "rhythm": describe_rhythm(m, model, limited), "findings": model["findings"] + rules,
+    return {**out, "status": "ok", "limited": limited, "qrs_estimate": qrs_est, "measures": asdict(m), "rhythm": describe_rhythm(m, model, limited), "findings": model["findings"] + rules,
             "evaluated": model["evaluated"], "cross_check": cross, "reliability": rel, "seconds": round(rows.shape[1] / FS, 1), "_rows": rows, "_segments": segs}
 
 

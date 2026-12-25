@@ -22,6 +22,8 @@ ECG_ISSUE = {
     "leads_unknown": "Derivasyon adları belirlenemedi", "qrs_unclear": "QRS sınırları net değil; aralıklar ölçülmedi", "no_trace": "EKG çizgisi bulunamadı",
     "too_short": "Kayıt ölçüm için çok kısa", "few_beats": "Yeterli atım yok", "upside_down": "Kâğıt ters görünüyor",
     "hr_implausible": "Hesaplanan hız olası değil", "grid_scale_uncertain": "Kâğıttaki kare ölçeği doğrulanamadı",
+    "grid_scale_corrected": "Kare ölçeği sayfanın kendi ızgarasından yeniden hesaplandı",
+    "scale_from_page_width": "Kareler seçilemedi; sayfanın standart 12 derivasyon çıktısı (iz 250 mm) olduğu VARSAYILDI. Kalp hızı yaklaşıktır",
     "calibration_assumed": "Kâğıt hızı okunamadı; standart 25 mm/sn VARSAYILDI. Kayıt 50 mm/sn ise gerçek hız bunun iki katı, süreler yarısıdır",
     "qrs_approximate": "Orta çözünürlük: QRS süresi olduğundan 15-25 ms geniş ölçülebilir; 'geniş QRS' eşiği 140 ms alındı",
     "low_resolution": "Görüntü çözünürlüğü düşük; yalnızca kalp hızı ve ritim düzeni ölçüldü (aralıklar, aks ve morfoloji için daha yakından bakın)",
@@ -76,7 +78,9 @@ def ecg_explanation(e: dict) -> dict:
     n = len(f)
     s = e["rhythm"] + (f", hız {m['hr']:.0f}/dk" if m["hr"] else "") + ". " + (f"Doğrulanması gereken {n} bulgu var." if n else "Eşiği geçen bulgu yok; bu, EKG'nin normal olduğu anlamına gelmez.")
     if e.get("limited"):
-        s = (f"Kalp hızı yaklaşık {m['hr']:.0f}/dk, " if m["hr"] else "") + e["rhythm"] + ". Çözünürlük düşük: aralıklar ve bulgular değerlendirilmedi."
+        qc = {"narrow": " QRS dar görünüyor (kaba sınıflama; süre ölçülmedi).", "wide": " QRS geniş görünüyor (kaba sınıflama; süre ölçülmedi).",
+              "borderline": " QRS genişliği sınırda; bu çözünürlükte ayırt edilemedi."}.get((e.get("qrs_estimate") or {}).get("class"), "")
+        s = (f"Kalp hızı yaklaşık {m['hr']:.0f}/dk, " if m["hr"] else "") + e["rhythm"] + "." + qc + " Çözünürlük düşük: aralıklar ve bulgular değerlendirilmedi."
     if cal["source"] == "assumed":
         s += " Kâğıt hızı 25 mm/sn varsayıldı."
     return {"summary": s, "sections": sec, "disclaimer": DISCLAIMER}
@@ -178,9 +182,13 @@ def say_result(rec: dict, detail: str = "short") -> str:
         assumed = " Kâğıt hızı yirmi beş varsayıldı." if (e.get("calibration") or {}).get("source") == "assumed" else ""
         if e.get("limited"):  # dusuk cozunurluk: yalnizca hiz ve duzen
             reg = "düzenli" if (m.get("rr_cv") or 0) < 0.08 else "hafif değişken" if (m.get("rr_cv") or 0) < 0.15 else "düzensiz"
-            # QRS / PR / QT bu cozunurlukte VERILMEZ: tam sayfa EKG'de (3,9 piksel/mm) QRS medyan +45 ms genis olculuyor,
-            # yanlilik duzeltilse bile %19'u 25 ms'den fazla sapiyor (92 ms'lik QRS 176 okundu; eval_qrs_lowres.py).
-            return f"Kalp hızı yaklaşık {m['hr']:.0f}, ritim {reg}.{assumed} QRS ve aralıklar için EKG'yi ekranda büyütüp yaklaşın."
+            # QRS / PR / QT bu cozunurlukte milisaniye olarak VERILMEZ: tam sayfa EKG'de (3,9 piksel/mm) QRS medyan +45 ms
+            # genis olculuyor, yanlilik duzeltilse bile %19'u 25 ms'den fazla sapiyor (eval_qrs_lowres.py). Yalnizca kaba
+            # sinif soylenir (ecg.pipeline.coarse_qrs). Anons kisa tutulur (kirmizi alanda 8 saniyelik cumle dinlenmiyor) ama
+            # kagit hizi varsayimi ATILMAZ: kayit 50 mm/sn ise soylenen hiz gercegin yarisidir, hekim bunu duymali.
+            q = {"narrow": ", QRS dar görünüyor.", "wide": ", QRS geniş görünüyor.", "borderline": ". QRS genişliği sınırda, yaklaşın."}.get(
+                (e.get("qrs_estimate") or {}).get("class"), ". QRS için yaklaşın.")
+            return f"Kalp hızı yaklaşık {m['hr']:.0f}, ritim {reg}{q}{assumed}"
         if detail != "detailed":
             return ("EKG okundu. " + (f"Doğrulanması gereken {_NUM.get(n, n)} bulgu mevcut." if n else "Eşiği geçen bulgu yok; bu, EKG'nin normal olduğu anlamına gelmez.")
                     + assumed + " Ayrıntıları uygulamada inceleyebilirsiniz.")

@@ -189,8 +189,63 @@ def test_low_resolution_gives_only_rate_and_regularity():
     assert m["pr_ms"] is None and m["qrs_ms"] is None and m["qt_ms"] is None and m["axis_deg"] is None
     assert r["reliability"] == "low" and all(f["key"] in ("TACHY", "BRADY", "IRREG") for f in r["findings"])
     said = explain.say_result({"kind": "ecg", "ecg": r}, "detailed")
-    assert "yaklaşık 72" in said and "büyütüp yaklaşın" in said and "milisaniye" not in said  # QRS degeri okunmaz, nasil alinacagi soylenir
+    assert "yaklaşık 72" in said and "QRS" in said and " ms" not in said and "milisaniye" not in said  # QRS suresi okunmaz
+    assert len(said) < 80  # kirmizi alan: anons kisa (eskiden ~120 harf, 8 sn)
+    # Kagit hizi okunamayip 25 varsayildiysa bu anonsta da soylenir: 50 mm/sn kayitta soylenen hiz gercegin yarisidir
+    a = analyze(_digital(x), ["Hasta"], assume=True, native_px_mm=3.8)
+    assert "varsayıldı" in explain.say_result({"kind": "ecg", "ecg": a}, "detailed")
     assert "değerlendirmesi yapılmadı" in str(explain.ecg_explanation(r))
+
+
+def test_coarse_qrs_class_is_conservative_at_low_resolution():
+    """Dusuk cozunurlukte QRS suresi verilmez; yalnizca dar / sinirda / genis ve yalnizca olculebildiyse."""
+    from healthvision.ecg.pipeline import analyze, coarse_qrs
+
+    assert coarse_qrs(None, 3.5, 12) is None and coarse_qrs(140, 2.5, 12) is None and coarse_qrs(140, 3.5, 4) is None
+    assert coarse_qrs(135, 3.9, 12)["class"] == "narrow"  # 135 - 45 = 90
+    assert coarse_qrs(170, 3.9, 12)["class"] == "borderline"  # 125: soylenmez
+    assert coarse_qrs(200, 3.9, 12)["class"] == "wide"  # 155
+    x = synth_ecg(72).astype(np.float32)
+    r = analyze(_digital(x), ["25 mm/sn 10 mm/mV"], native_px_mm=3.8)
+    assert r["measures"]["qrs_ms"] is None  # milisaniye degeri kayda da girmez
+    for cls, word in (("narrow", "dar görünüyor"), ("wide", "geniş görünüyor"), ("borderline", "sınırda")):
+        said = explain.say_result({"kind": "ecg", "ecg": {**r, "qrs_estimate": {"class": cls}}}, "detailed")
+        assert word in said and "yaklaşık 72" in said
+    assert "QRS için yaklaşın" in explain.say_result({"kind": "ecg", "ecg": {**r, "qrs_estimate": None}}, "detailed")
+
+
+def test_grid_scale_is_recovered_from_the_page_itself():
+    """Ust kaynagin olcegi tutmadiginda 5 mm'lik kare, sayfa genisliginin ongordugu cevrede izgaradan olculur."""
+    from healthvision.ecg.digitizer import grid_period_near, page_scale
+
+    def lines(n, period, fine=0):
+        p = np.zeros(n)
+        p[::period] = 1.0
+        if fine:
+            p[::fine] += 0.35
+        return np.convolve(p, np.ones(3) / 3, "same") + np.random.default_rng(1).normal(0, 0.02, n)
+
+    T, v = grid_period_near(lines(1700, 30), 29.0)
+    assert abs(T - 30) < 0.6 and v > 0.5
+    mm = page_scale(lines(1700, 30), lines(1000, 31), 1450)  # iz 1450 piksel -> beklenen kare 29 piksel
+    assert mm and abs(mm[0] - 5 / 30) < 0.004 and abs(mm[1] - 5 / 31) < 0.004
+    assert page_scale(lines(1700, 30, fine=6), lines(1000, 30, fine=6), 1450)  # ince cizgiler de seciliyorsa yine 5 mm bulunur
+    # Sayfanin bir bolumu (kare 60 piksel, beklenen 29): izgara o cevrede periyodik degil -> duzeltme yok
+    assert page_scale(lines(1700, 60), lines(1000, 60), 1450) is None
+    assert page_scale(np.random.default_rng(2).normal(0, 1, 1700), np.random.default_rng(3).normal(0, 1, 1000), 1450) is None  # izgara yok
+    # Iki eksen birbirini tutmuyorsa (kare degil) kabul edilmez
+    assert page_scale(lines(1700, 30), lines(1000, 38), 1450) is None
+
+
+def test_scale_assumed_from_page_width_gives_only_rate():
+    from healthvision.ecg.pipeline import analyze
+
+    x = synth_ecg(72).astype(np.float32)
+    r = analyze(_digital(x, ["scale_from_page_width"]), ["Hasta"], assume=True, native_px_mm=9.5)  # cozunurluk yuksek olsa bile
+    assert r["status"] == "ok" and r["limited"] and r["measures"]["qrs_ms"] is None and abs(r["measures"]["hr"] - 72) < 2
+    assert "VARSAYILDI" in str(explain.ecg_explanation(r))
+    few = analyze(_digital(synth_ecg(30).astype(np.float32), ["scale_from_page_width"]), ["Hasta"], assume=True, native_px_mm=3.5)
+    assert few["status"] == "insufficient"  # 10 sn'de 5 atim: sayfa varsayimini desteklemez
 
 
 def test_medium_resolution_raises_wide_qrs_threshold():
@@ -497,11 +552,13 @@ def test_washed_out_screen_is_probed_with_a_photo():
     assert r.caps[0].cls == "ecg" and r.events.count("detected") == 1
     r.look(washed_screen(), 12)  # ayni ekrana bakmaya devam: hemen yeniden cekmez
     assert len(r.asked) == 1
-    r.look(washed_screen(), 6)  # arada bir yeniden yoklar; ayni belgeyse yeni kayit yok
+    r.look(washed_screen(), 20)
+    assert len(r.asked) == 1  # sonuc dinlenirken arkada deklansor sesi olmasin: 40 sn'den once yeniden yoklanmaz
+    r.look(washed_screen(), 10)  # arada bir yeniden yoklar; ayni belgeyse yeni kayit yok
     assert len(r.asked) == 2
     r.e.on_photo(r.asked[1][0], b"again", big, Detection("ecg", 0.9, (0, 0, 1, 1)))
     assert len(r.caps) == 1 and "probe_known" in r.events and r.events.count("detected") == 1
-    r.look(washed_screen(), 16)  # ekranda YENI bir EKG acildi: yoklama onu yakalar
+    r.look(washed_screen(), 41)  # ekranda YENI bir EKG acildi: yoklama onu yakalar
     r.e.on_photo(r.asked[2][0], b"new", cv2.resize(page(7), None, fx=2, fy=2), Detection("ecg", 0.9, (0, 0, 1, 1)))
     assert len(r.caps) == 2 and r.caps[1].data == b"new"
 
@@ -544,6 +601,30 @@ def test_no_probe_without_photo_or_while_capturing():
     assert n.e.pending and len(n.asked) == 1 and "probe" not in n.events
     n.look(washed_screen(), 3)  # foto beklenirken belge kayboldu: ikinci (yoklama) fotografi istenmez
     assert len(n.asked) == 1
+
+
+def test_no_photo_while_analysis_or_announcement_is_running():
+    """Sonuc okunurken / analiz surerken arkada fotograf cekilmez (gercek oturum 2026-12-25: surekli deklansor)."""
+    r, busy = ProbeRig(), [True]
+    r.e.busy = lambda: busy[0]
+    r.look(washed_screen(), 4)
+    r.look(page(1), 3, [Detection("ecg", 0.9, (0.0, 0.0, 1.0, 1.0))])
+    assert not r.asked and not r.caps and "probe" not in r.events
+    busy[0] = False
+    r.look(page(1), 1, [Detection("ecg", 0.9, (0.0, 0.0, 1.0, 1.0))])
+    assert len(r.asked) == 1 and r.e.pending
+
+
+def test_detection_during_a_probe_waits_for_the_probe_photo():
+    """Yoklama fotografi yoldayken belge yayinda da secildi: ikinci foto istenmez (telefon reddediyor, bulanik
+    video karesi analiz ediliyordu); yoldaki fotograf sonucu verir."""
+    r, big = ProbeRig(), cv2.resize(page(1), None, fx=2, fy=2)
+    r.look(washed_screen(), 1.5)
+    assert r.e.probe and len(r.asked) == 1
+    s = r.look(page(1), 2, [Detection("ecg", 0.9, (0.0, 0.0, 1.0, 1.0))])
+    assert s["state"] == "capturing" and len(r.asked) == 1 and not r.caps and "too_far" not in r.events
+    r.e.on_photo(r.asked[0][0], b"photo", big, Detection("ecg", 0.9, (0, 0, 1, 1)))
+    assert len(r.caps) == 1 and r.caps[0].source == "dat_photo" and r.caps[0].data == b"photo"
 
 
 def test_probe_photo_failure_retries_soon_and_tiny_ecg_says_come_closer():

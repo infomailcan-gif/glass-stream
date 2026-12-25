@@ -190,7 +190,8 @@ class Hub:
         self.stt, self.tts, self.llm = SpeechToText(), TextToSpeech(), LlmServer(cfg)
         self.conv = Conversation(self.archive, cfg.llm_url, self.llm.key)
         self.frames = LatestFrame()
-        self.engine = CaptureEngine(cfg, self._request_photo, self._on_capture, self._on_capture_event, self.archive.new_id, can_photo=self._can_photo)
+        self.engine = CaptureEngine(cfg, self._request_photo, self._on_capture, self._on_capture_event, self.archive.new_id, can_photo=self._can_photo,
+                                    busy=lambda: self.pipe.active > 0 or time.time() < self._quiet_until)
         self.detector, self.detector_error = None, None
         self.session: dict | None = None
         self.loop: asyncio.AbstractEventLoop | None = None
@@ -209,6 +210,7 @@ class Hub:
         self.clients: dict[str, dict] = {}  # telefonun bildirdigi durum (ses yolu, yayin boyutu); kara kutu icin
         self._photo_asked: dict[str, float] = {}
         self._said: dict[str, float] = {}
+        self._quiet_until = 0.0  # sonuc anonsu bitene kadar fotograf istenmez
         self._fail: tuple[str, int, float, str] | None = None  # son okunamayan canli kayit: (id, art arda sayi, zaman, tur)
         self._stop = threading.Event()
 
@@ -299,6 +301,9 @@ class Hub:
             return
         self._said = {k: t for k, t in self._said.items() if now - t < 300}
         self._said[text] = now
+        if (tag or "").startswith("result"):
+            # Sonuc okunurken yeni fotograf cekilmez (deklansor sesi anonsun ustune biniyordu); ~14 harf/sn
+            self._quiet_until = now + min(9.0, 1.0 + len(text) / 14)
         self.trace.log("speak", what=tag or text[:80], level=level, listeners=sum("speech" in m["caps"] for m in list(self.mobiles.values())))
         self.emit({"type": "hv_speak", "id": uuid.uuid4().hex[:10], "text": text, "level": level, "time": now})
 
@@ -496,7 +501,9 @@ class Hub:
             return False
         self._fail = (rec["id"], streak + 1, now, rec["kind"])
         self.engine.forget(rec["id"])
-        self.engine.hold(1.0 if streak < self.cfg.read_retries else 8.0)
+        # Ilk okunamayista hemen bir kez daha dene; sonra seyrekles (art arda deklansor sesi rahatsiz ediyordu).
+        # Hekim yaklasirsa (belge kadrajda 1,25 kat buyurse) bekleme erken biter (CaptureEngine.hold).
+        self.engine.hold((1.0, 5.0, 10.0)[min(streak, 2)])
         self.emit({"type": "hv_record", "record": rec, "retry": True})
         self.speak(explain.say_result(rec, self.cfg.speech_detail), dedupe_s=30, tag=f"result:{rec['kind']}:{rec['status']}")
         return True
