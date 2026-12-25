@@ -9,6 +9,7 @@ struct SettingsView: View {
     @Bindable var speaker = app.speaker
     @Bindable var voice = app.voice
     @Bindable var glass = app.glass
+    @Bindable var audio = app.audio
     @Bindable var app = app
     Form {
       Section {
@@ -49,9 +50,10 @@ struct SettingsView: View {
           app.audio.ensureActive()
           if speaker.canSpeak { speaker.say("HealthVision sesli bildirim denemesi.") } else if speaker.enabled { speaker.askSpeaker = true } else { app.alert = "Sesli bildirim kapalı." }
         }
+        Toggle("Ses yalnızca gözlükten", isOn: $audio.onlyGlasses)
         Toggle("Telefon hoparlörüne izin ver", isOn: $speaker.allowPhoneSpeaker)
       } header: { Text("Ses") } footer: {
-        Text("İzin kapalıyken sağlık bilgisi yalnızca gözlükten veya kulaklıktan okunur. Daha doğal ses için iOS Ayarlar > Erişilebilirlik > Seslendirilen İçerik bölümünden gelişmiş Türkçe sesi indirin.")
+        Text("\"Ses yalnızca gözlükten\" açıkken telefona bağlı saat ya da başka Bluetooth cihazı kullanılmaz; gözlük adı tanınmazsa kapatın. İzin kapalıyken sağlık bilgisi yalnızca gözlükten veya kulaklıktan okunur. Daha doğal ses için iOS Ayarlar > Erişilebilirlik > Seslendirilen İçerik bölümünden gelişmiş Türkçe sesi indirin.")
       }
 
       Section {

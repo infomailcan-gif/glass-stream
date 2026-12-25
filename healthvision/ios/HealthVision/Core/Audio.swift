@@ -12,11 +12,18 @@ final class AudioRouter {
   private(set) var isPrivate = false
   private(set) var inputName: String?
   @ObservationIgnored private var active = false
+  @ObservationIgnored private var lastActivate = Date.distantPast
   @ObservationIgnored var onLostPrivateRoute: (() -> Void)?
 
   private init() {
-    NotificationCenter.default.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] _ in
-      Task { @MainActor in self?.refresh() }
+    NotificationCenter.default.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] n in
+      let raw = n.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
+      let device = raw == AVAudioSession.RouteChangeReason.newDeviceAvailable.rawValue || raw == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue
+      Task { @MainActor in
+        guard let self else { return }
+        // Gozluk sonradan baglandi / ayrildi: cihazi yeniden sec (kendi ayarimizin tetikledigi olaylari sayma)
+        if device, self.active, Date().timeIntervalSince(self.lastActivate) > 2 { self.activate() } else { self.refresh() }
+      }
     }
     NotificationCenter.default.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] n in
       let ended = (n.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt) == AVAudioSession.InterruptionType.ended.rawValue
@@ -28,8 +35,9 @@ final class AudioRouter {
     refresh()
   }
 
-  private static var options: AVAudioSession.CategoryOptions {
+  private static func options(bluetooth: Bool) -> AVAudioSession.CategoryOptions {
     // .defaultToSpeaker BILEREK yok: gozluk koparsa ses hoparlore dusmesin
+    guard bluetooth else { return [.duckOthers] }
     #if compiler(>=6.2)
       return [.allowBluetoothHFP, .allowBluetoothA2DP, .duckOthers]
     #else
@@ -37,15 +45,54 @@ final class AudioRouter {
     #endif
   }
 
+  /// Ses yalnizca gozluge gitsin: telefona bagli baska Bluetooth cihazi (akilli saat, araba) secilmez ve
+  /// ozel cikis sayilmaz. iOS, HFP destekleyen ILK cihazi sectigi icin ses saate gidiyordu (2026-12-25).
+  var onlyGlasses = UserDefaults.standard.object(forKey: "onlyGlasses") as? Bool ?? true {
+    didSet {
+      UserDefaults.standard.set(onlyGlasses, forKey: "onlyGlasses")
+      if active { activate() } else { refresh() }
+    }
+  }
+  /// Gozlugun Meta SDK'daki adi (or. "Wayfarer 02C8"); Bluetooth ses cihazini tanimak icin
+  @ObservationIgnored var glassesName: String? {
+    didSet { if oldValue != glassesName { refresh() } }
+  }
+  private static let hints = ["ray-ban", "rayban", "ray ban", "meta", "wayfarer", "headliner", "skyler", "oakley", "hstn", "vanguard"]
+
+  private func wanted(_ p: AVAudioSessionPortDescription) -> Bool {
+    p.portType == .bluetoothHFP && (!onlyGlasses || looksLikeGlasses(p.portName))
+  }
+
+  func looksLikeGlasses(_ port: String) -> Bool {
+    let n = port.lowercased()
+    guard !n.isEmpty else { return false }
+    if Self.hints.contains(where: { n.contains($0) }) { return true }
+    guard let g = glassesName?.lowercased(), !g.isEmpty else { return false }
+    if n.contains(g) || g.contains(n) { return true }
+    // Adlar farkli yazilsa da seri eki (or. "02c8") ortaktir
+    if let tail = g.split(separator: " ").last, tail.count >= 4, n.contains(tail) { return true }
+    return false
+  }
+
   /// Gozluk HFP girisi secilirse cikis da gozluge gider. Kamera acikken A2DP gozlukte susturuldugu
   /// icin (Meta SDK sorunu #358) tarama sirasinda HFP kullanilir.
   func activate() {
     let s = AVAudioSession.sharedInstance()
+    lastActivate = Date()
     do {
-      try s.setCategory(.playAndRecord, mode: .default, options: Self.options)
+      // Bluetooth girisleri ancak kategori izin verince listelenir: once izinli kur, sonra cihazi sec
+      try s.setCategory(.playAndRecord, mode: .default, options: Self.options(bluetooth: true))
       try s.setActive(true)
       active = true
-      if let hfp = s.availableInputs?.first(where: { $0.portType == .bluetoothHFP }) { try s.setPreferredInput(hfp) }
+      let hfp = (s.availableInputs ?? []).filter { $0.portType == .bluetoothHFP }
+      if let g = hfp.first(where: { looksLikeGlasses($0.portName) }) {
+        try s.setPreferredInput(g)
+      } else if !onlyGlasses {
+        if let any = hfp.first { try s.setPreferredInput(any) }
+      } else if !hfp.isEmpty {
+        // Yalnizca saat vb. bagli: Bluetooth'u kapat ki iOS sesi kendiliginden oraya yonlendirmesin
+        try s.setCategory(.playAndRecord, mode: .default, options: Self.options(bluetooth: false))
+      }
     } catch {
       active = false
       NSLog("[audio] oturum ayarlanamadi: \(error)")
@@ -61,9 +108,10 @@ final class AudioRouter {
   /// DAT belgesi: once HFP, yol oturunca kamera. Ters sira sesi sessizce bozabiliyor.
   func prepareBeforeCamera() async {
     activate()
-    guard AVAudioSession.sharedInstance().availableInputs?.contains(where: { $0.portType == .bluetoothHFP }) == true else { return }
+    let s = AVAudioSession.sharedInstance()
+    guard s.availableInputs?.contains(where: { self.wanted($0) }) == true else { return }
     for _ in 0..<10 {
-      if AVAudioSession.sharedInstance().currentRoute.inputs.contains(where: { $0.portType == .bluetoothHFP }) { break }
+      if s.currentRoute.inputs.contains(where: { self.wanted($0) }) { break }
       try? await Task.sleep(nanoseconds: 200_000_000)
     }
     refresh()
@@ -71,10 +119,15 @@ final class AudioRouter {
 
   private func refresh() {
     let r = AVAudioSession.sharedInstance().currentRoute
-    let safe: Set<AVAudioSession.Port> = [.bluetoothHFP, .bluetoothA2DP, .bluetoothLE, .headphones, .usbAudio]
+    let bt: Set<AVAudioSession.Port> = [.bluetoothHFP, .bluetoothA2DP, .bluetoothLE]
+    let wired: Set<AVAudioSession.Port> = [.headphones, .usbAudio]
+    let outs = r.outputs
     let was = isPrivate
-    isPrivate = !r.outputs.isEmpty && r.outputs.allSatisfy { safe.contains($0.portType) }
-    outputName = r.outputs.first.map { isPrivate ? $0.portName : "Telefon" } ?? "Ses çıkışı yok"
+    let external = !outs.isEmpty && outs.allSatisfy { bt.contains($0.portType) || wired.contains($0.portType) }
+    let glasses = !outs.isEmpty && outs.allSatisfy { bt.contains($0.portType) && looksLikeGlasses($0.portName) }
+    let wiredOnly = !outs.isEmpty && outs.allSatisfy { wired.contains($0.portType) }
+    isPrivate = glasses || wiredOnly || (!onlyGlasses && external)
+    outputName = outs.first.map { external ? $0.portName : "Telefon" } ?? "Ses çıkışı yok"
     inputName = r.inputs.first?.portName
     if was && !isPrivate { onLostPrivateRoute?() }
   }

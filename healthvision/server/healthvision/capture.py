@@ -69,10 +69,13 @@ class CaptureEngine:
     LATCH_LOST_S = 2.0  # belge bu kadar gorunmezse kilit kalkar (ama yakin gecmisle yine karsilastirilir)
     RECHECK_S = 5.0  # tahlilde iki sessiz okuma arasindaki en kisa sure
     MIN_ECG_PX = 220_000  # EKG kirpintisi bundan az pikselse kalp hizi bile guvenilmez (eval_lowres: 650x460 calisiyor, 678x276 calismiyor)
+    PHOTO_PX = 1080 * 1440  # DAT akis fotografinin boyutu (gercek cihazda olculdu)
 
     def __init__(self, cfg: Settings, on_request_photo: Callable[[str], bool], on_capture: Callable[[Capture], None],
-                 on_event: Callable[[str, dict], None], new_id: Callable[[str], str], clock: Callable[[], float] = time.time) -> None:
+                 on_event: Callable[[str, dict], None], new_id: Callable[[str], str], clock: Callable[[], float] = time.time,
+                 can_photo: Callable[[], bool] | None = None) -> None:
         self.cfg, self.clock = cfg, clock
+        self.can_photo = can_photo or (lambda: False)  # telefon fotograf cekebiliyor mu (kare yerine foto analiz edilir)
         self.request_photo, self.on_capture, self.on_event, self.new_id = on_request_photo, on_capture, on_event, new_id
         self._lock = threading.RLock()
         self.recent: deque[tuple[Fingerprint, str, float]] = deque(maxlen=24)  # son belgeler
@@ -159,11 +162,12 @@ class CaptureEngine:
             stable = len(hits) >= self.cfg.stable_hits
             if not stable:
                 return {**out, "state": "stabilizing"}
-            if self.best.quality.score < self.cfg.min_quality:
+            reasons = self._frame_problem(self.best, det)
+            if reasons is not None:
                 self.low_since = self.low_since or now
                 if now - self.low_since > self.cfg.low_quality_hint_s and now - self.last_hint > 15:
                     self.last_hint = now
-                    self.on_event("low_quality", {"reasons": self.best.quality.reasons, "cls": det.cls})
+                    self.on_event("low_quality", {"reasons": reasons, "cls": det.cls})
                 return {**out, "state": "low_quality"}
             self.low_since = None
 
@@ -224,6 +228,24 @@ class CaptureEngine:
         kareye tercih edilir. Gercekten okunamazsa analiz sonucu yeniden cekimi tetikler (hub)."""
         photo, self._photo, self._photo_tries, self.pending = self._photo, None, 0, None
         self._finish(cid, best, photo, note=note)
+
+    def _frame_problem(self, best: Candidate, det: Detection) -> list[str] | None:
+        """Bu kareyle yakalama baslatilamaz mi? None: baslatilabilir.
+
+        Fotograf cekilebiliyorsa kare yalnizca "belge burada ve sabit" demek icindir: analiz 1080x1440
+        fotografla yapilir. Canli yayin 504x896'ya dusunce (Bluetooth bandi) karenin cozunurluk / netlik
+        puani hicbir zaman esigi gecemiyor ve foto hic istenmiyordu (2026-12-25 gercek oturum). Bu durumda
+        yalnizca fotografin da duzeltemeyecegi sorunlara bakilir: karanlik ve belgenin cok kucuk olmasi.
+        Parlama / asiri aydinlik ENGEL DEGILDIR: monitordeki beyaz zemin dogal olarak doygun gorunur;
+        cizgi okunabiliyor mu, kararini analiz verir (okunamazsa bir kez soylenir ve yeniden cekilir).
+        """
+        q = best.quality
+        if not self.can_photo():
+            return None if q.score >= self.cfg.min_quality else q.reasons
+        bad = [r for r in q.reasons if r == "karanlik"]
+        if det.cls == "ecg" and self._area(det.box) * self.PHOTO_PX < self.MIN_ECG_PX:
+            bad.append("uzak")  # fotografta bile kalp hizi icin yeterli piksel olmaz
+        return bad or None
 
     @staticmethod
     def _area(b: Box) -> float:

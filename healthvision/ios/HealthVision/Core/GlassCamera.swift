@@ -75,6 +75,7 @@ final class GlassCamera {
       worn = nil
       return
     }
+    AudioRouter.shared.glassesName = d.name  // ses cikisinda gozlugu saatten ayirmak icin
     battery = d.batteryLevel
     charging = d.chargingState == .charging
     worn = d.donState == .unknown ? nil : d.donState == .donned

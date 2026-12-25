@@ -387,6 +387,29 @@ def test_low_resolution_garbage_is_refused():
     assert analyze(_digital(x), [], assume=True, native_px_mm=3.6)["status"] == "ok"
 
 
+def test_low_res_stream_frame_still_requests_photo():
+    """Canli yayin 504x896'ya dusunce kare puani esigi gecemez; foto cekilebiliyorsa analiz fotoyla yapilir, foto istenmeli."""
+    frame = np.full((896, 504, 3), 60, np.uint8)
+    frame[300:640, 12:492] = cv2.GaussianBlur(cv2.resize(page(1), (480, 340)), (0, 0), 3.0)  # kare puani ~0,32
+    box = (12 / 504, 300 / 896, 492 / 504, 640 / 896)
+
+    def look(r, b=box):
+        for _ in range(48):
+            r.t += 0.125
+            s = r.e.on_frame(b"x", frame, [Detection("ecg", 0.9, b)])
+        return s
+
+    old = Rig(photo=True)  # foto yetenegi bilinmiyorken eski davranis: kare olcutu
+    assert look(old)["state"] == "low_quality" and old.e.pending is None
+    r = Rig(photo=True)
+    r.e.can_photo = lambda: True
+    look(r)
+    assert r.e.pending is not None and "low_quality" not in r.events
+    far = Rig(photo=True)  # belge kadrajin %8'i: fotografta bile yetersiz -> foto istemeden "yaklasin"
+    far.e.can_photo = lambda: True
+    assert look(far, (0.3, 0.4, 0.7, 0.6))["state"] == "low_quality" and far.e.pending is None and "low_quality" in far.events
+
+
 def test_hold_delays_recapture_after_failed_read():
     r = Rig()
     r.show(page(1), 2, cls="ecg")

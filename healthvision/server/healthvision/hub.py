@@ -174,7 +174,7 @@ class Hub:
         self.stt, self.tts, self.llm = SpeechToText(), TextToSpeech(), LlmServer(cfg)
         self.conv = Conversation(self.archive, cfg.llm_url, self.llm.key)
         self.frames = LatestFrame()
-        self.engine = CaptureEngine(cfg, self._request_photo, self._on_capture, self._on_capture_event, self.archive.new_id)
+        self.engine = CaptureEngine(cfg, self._request_photo, self._on_capture, self._on_capture_event, self.archive.new_id, can_photo=self._can_photo)
         self.detector, self.detector_error = None, None
         self.session: dict | None = None
         self.loop: asyncio.AbstractEventLoop | None = None
@@ -320,8 +320,11 @@ class Hub:
                 self._stop.wait(rest)
 
     # ------------------------------------------------------------ yakalama geri cagrilari
+    def _can_photo(self) -> bool:
+        return any("photo" in m["caps"] for m in list(self.mobiles.values())) and (self.session or {}).get("source") == "phone"
+
     def _request_photo(self, cid: str) -> bool:
-        ok = any("photo" in m["caps"] for m in self.mobiles.values()) and (self.session or {}).get("source") == "phone"
+        ok = self._can_photo()
         if ok:
             self.emit({"type": "hv_capture_request", "id": cid})
         return ok

@@ -191,7 +191,7 @@ struct ScanView: View {
           }
         }
         StatusRow(name: "Gelen / işlenen", value: "\(app.live.fpsIn.tr) / \(app.live.fpsAI.tr) kare/sn", on: app.frameOnline)
-        StatusRow(name: "Ses çıkışı", value: app.speaker.enabled ? (app.speaker.canSpeak ? app.audio.outputName : "Kapalı: gözlük sesi bağlı değil") : "Sesli bildirim kapalı", on: app.speaker.canSpeak)
+        StatusRow(name: "Ses çıkışı", value: app.speaker.enabled ? (app.speaker.canSpeak ? app.audio.outputName : "Kapalı (çıkış: \(app.audio.outputName))") : "Sesli bildirim kapalı", on: app.speaker.canSpeak)
       }
       if let r = app.lastResult {
         Card(title: "Son sonuç") {
