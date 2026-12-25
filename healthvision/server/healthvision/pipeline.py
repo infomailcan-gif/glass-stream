@@ -45,6 +45,7 @@ class Pipeline:
         self.ar, self.ocr, self.ecg, self.emit, self.on_failed = archive, ocr, ecg, emit, on_failed
         self.queues = {"ecg": queue.Queue(maxsize=4), "doc": queue.Queue(maxsize=4)}
         self.last_ms: dict[str, int] = {}
+        self.active = 0  # su an analiz edilen belge sayisi (hub: bu sirada algilama seyreltilir, islemci analize kalir)
         for k in self.queues:
             threading.Thread(target=self._loop, args=(k,), daemon=True, name=f"pipeline-{k}").start()
 
@@ -61,6 +62,7 @@ class Pipeline:
         while True:
             cap = self.queues[k].get()
             t0 = time.perf_counter()
+            self.active += 1
             try:
                 rec = self._process(cap)
                 rec["analysis_ms"] = int((time.perf_counter() - t0) * 1000)
@@ -71,13 +73,16 @@ class Pipeline:
                     self.emit("duplicate", {"capture": cap.id, "record": dup})
                     continue
                 self.ar.save(rec)
-                self.emit("record", {"record": self.public(rec)})
+                sm = rec.get("signal_meta") or {}
+                self.emit("record", {"record": self.public(rec), "signal": {n: sm.get(n) for n in ("source_px", "native_px_per_mm", "upscale", "saturated", "deglared", "ms", "device")}})
             except Exception as e:  # kayit yarim kalmasin: orijinal saklanir, durum "failed"
                 msg = str(e).splitlines()[0][:300]
                 self.ar.save({"id": cap.id, "kind": {"ecg": "ecg", "lab": "lab"}.get(cap.cls, "document"), "subtype": None, "created": cap.time, "status": "failed",
                               "archived": False, "error": msg, "source": cap.source})
                 self.emit("error", {"capture": cap.id, "text": "Analiz tamamlanamadı; orijinal fotoğraf saklandı.", "detail": msg})
                 self.on_failed(cap.id)
+            finally:
+                self.active -= 1
 
     # ------------------------------------------------------------
     def _process(self, cap: Capture) -> dict:
@@ -206,7 +211,10 @@ class Pipeline:
         if mine is None or mine.size == 0 or rec["source"] == "upload":
             return None
         for o in self.ar.query(kind="ecg", since=rec["created"] - 900, limit=12):
-            if o["id"] != rec["id"] and (other := self.load_signal(o["id"])) is not None and same_signal(mine, other):
+            # Yalnizca OKUNMUS kayitla karsilastirilir. Okunamayan denemeyle eslesen yeniden cekim eskiden
+            # "mukerrer" sayilip atiliyor ve belge "tarandi" diye kilitleniyordu: "yaklasin" denildikten sonra
+            # yaklasilsa bile ayni EKG bir daha okunmuyordu (uctan uca denemede goruldu, 2026-12-25).
+            if o["id"] != rec["id"] and o.get("status") == "ok" and (other := self.load_signal(o["id"])) is not None and same_signal(mine, other):
                 return o["id"]
         return None
 

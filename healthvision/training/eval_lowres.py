@@ -45,6 +45,7 @@ if __name__ == "__main__":
     ap.add_argument("--n", type=int, default=24)
     ap.add_argument("--widths", type=int, nargs="+", default=[650, 950, 1300, 1700, 2200])
     ap.add_argument("--variants", nargs="+", default=["prod"])
+    ap.add_argument("--target", type=int, default=2300, help="prod yolunda buyutme hedefi (piksel)")
     a = ap.parse_args()
     det, dz, rng = DocumentDetector(), Digitizer(), np.random.default_rng(5)
     ids = sorted(d.name for d in (DS / "ecgdb" / "D0").iterdir() if d.is_dir())
@@ -68,7 +69,7 @@ if __name__ == "__main__":
                 try:
                     with contextlib.redirect_stdout(io.StringIO()):
                         if v == "prod":  # sunucunun yaptiginin aynisi
-                            big, up = upscale_small(low)
+                            big, up = upscale_small(low, a.target)
                             d = dz.run(big)
                             e = analyze(d, [], None, None, assume=True, native_px_mm=(d.px_per_mm[0] / up) if d.px_per_mm[0] else 0)
                         else:

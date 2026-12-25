@@ -52,9 +52,24 @@ class Worker:
         self._proc = None
         self._conn = None
         self.state, self.error, self.restarts, self.last_ms, self.started = "stopped", None, 0, None, None
+        self._stopping, self._fails, self._tried = False, 0, 0.0
 
     def start_async(self) -> None:
         threading.Thread(target=self._start_locked, daemon=True, name=f"start-{self.name}").start()
+
+    def revive(self) -> bool:
+        """Surec olduyse / takildigi icin kapatildiysa arka planda yeniden baslat. True: baslatma tetiklendi.
+
+        Eskiden surec ancak bir sonraki analiz isteginde yeniden kuruluyordu: isinma cagrisi zaman asimina
+        ugrayinca EKG servisi kapali kaldi ve ilk EKG ~12 sn soguk baslangic odedi (2026-12-25). Art arda
+        acilamiyorsa (model eksik vb.) denemeler seyreklesir.
+        """
+        dead = self.state in ("error", "stopped") or (self.state == "ready" and (self._proc is None or not self._proc.is_alive()))
+        wait = min(120.0, 5.0 * 2 ** self._fails) if self._fails else 0.0  # yalnizca ACILAMAYAN surec icin bekleme
+        if self._stopping or not dead or self._lock.locked() or time.time() - self._tried < wait:
+            return False
+        self.start_async()
+        return True
 
     def _start_locked(self) -> None:
         with self._lock:
@@ -66,10 +81,11 @@ class Worker:
     def _ensure(self) -> None:
         if self._proc is not None and self._proc.is_alive() and self.state == "ready":
             return
-        if self._proc is not None:
+        if self._proc is not None or self.state == "error":
             self._kill()
             self.restarts += 1
         self.state, self.error, t0 = "starting", None, time.time()
+        self._tried = t0
         self._conn, child = self._ctx.Pipe()
         self._proc = self._ctx.Process(target=_serve, args=(child, self.factory, self.kwargs), daemon=True, name=f"hv-{self.name}")
         self._proc.start()
@@ -77,14 +93,14 @@ class Worker:
         try:
             tag, val = self._recv(self.start_timeout)
         except WorkerError as e:
-            self.state, self.error = "error", str(e)
+            self.state, self.error, self._fails = "error", str(e), self._fails + 1
             self._kill()
             raise
         if tag != "ready":
-            self.state, self.error = "error", val
+            self.state, self.error, self._fails = "error", val, self._fails + 1
             self._kill()
             raise WorkerError(f"{self.name} baslatilamadi: {val}")
-        self.state, self.started = "ready", round(time.time() - t0, 1)
+        self.state, self.started, self._fails = "ready", round(time.time() - t0, 1), 0
 
     def _recv(self, timeout: float):
         end = time.time() + timeout
@@ -123,6 +139,7 @@ class Worker:
             p.join(3)
 
     def stop(self) -> None:
+        self._stopping = True
         try:
             if self._conn is not None:
                 self._conn.send(None)

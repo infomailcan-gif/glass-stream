@@ -18,7 +18,7 @@ from typing import Callable
 import numpy as np
 
 from .config import Settings
-from .imaging import Box, Fingerprint, Quality, assess, crop
+from .imaging import Box, Fingerprint, Quality, assess, bright_screen, crop
 
 
 @dataclass
@@ -70,6 +70,12 @@ class CaptureEngine:
     RECHECK_S = 5.0  # tahlilde iki sessiz okuma arasindaki en kisa sure
     MIN_ECG_PX = 220_000  # EKG kirpintisi bundan az pikselse kalp hizi bile guvenilmez (eval_lowres: 650x460 calisiyor, 678x276 calismiyor)
     PHOTO_PX = 1080 * 1440  # DAT akis fotografinin boyutu (gercek cihazda olculdu)
+    # Yoklama: canli yayinda belge SECILEMIYOR ama orada olabilir -> fotograf cekip ona bakilir.
+    WEAK_CONF = 0.30  # esigin altinda kalan ama suren EKG izi (parlama / dusuk cozunurluk)
+    PROBE_AFTER_S = 1.0  # ipucu bu kadar surerse yokla
+    PROBE_CONF = 0.5  # yoklama fotografinda tek kanit fotograftir: belge bu guvenle gorulmeli
+    PROBE_BACKOFF_S = (6.0, 12.0, 20.0)  # bos yoklamadan sonra ayni ipucu icin bekleme (pil / yayin takilmasi)
+    PROBE_AGAIN_S = 15.0  # yoklamayla okunan belge yayinda gorunmedigi icin ekran arada yeniden yoklanir
 
     def __init__(self, cfg: Settings, on_request_photo: Callable[[str], bool], on_capture: Callable[[Capture], None],
                  on_event: Callable[[str, dict], None], new_id: Callable[[str], str], clock: Callable[[], float] = time.time,
@@ -96,6 +102,9 @@ class CaptureEngine:
             self._photo, self._photo_tries, self._hold_until = None, 0, float("-inf")
             self._areas: dict[str, float] = {}  # kayit -> yakalama anindaki kutu alani (kareye oranla)
             self._upgrade: dict[str, float] = {}  # yaklasilinca yeniden cekilebilecek (sinirli okunan) EKG'ler
+            self.probe: tuple[str, float, str, float] | None = None  # yoklama fotografi bekleniyor: (id, son an, ipucu, baslangic)
+            self._cue: tuple[str, Box, float, float] | None = None  # (tur, kutu, ilk gorulme, son gorulme)
+            self._probe_next, self._probe_empty, self._probe_cid = float("-inf"), 0, None
 
     # ------------------------------------------------------------ kare
     def on_frame(self, jpeg: bytes, img: np.ndarray, dets: list[Detection]) -> dict:
@@ -110,8 +119,10 @@ class CaptureEngine:
                     self.latched = None
                 if not any(self.window):
                     self.best, self.low_since, self._since = None, None, None
-                return {"state": "searching"}
+                return self._maybe_probe(img, dets, now) or {"state": "searching"}
 
+            if self._cue:  # esigin cevresinde gidip gelen iz: ipucu suresi kesilmesin
+                self._cue = (self._cue[0], det.box, self._cue[2], now)
             if self._since is None:
                 self._since = now
             q = assess(crop(img, det.box))
@@ -191,10 +202,79 @@ class CaptureEngine:
             self._finish(cid, best, None)
             return {**out, "state": "analyzing", "capture": cid}
 
+    # ------------------------------------------------------------ yoklama
+    def _maybe_probe(self, img: np.ndarray, dets: list[Detection], now: float) -> dict | None:
+        """Canli yayinda belge SECILEMIYOR ama orada olabilir: fotograf cek, karari ona birak.
+
+        Iki ipucu: (a) esigin altinda kalan ama suren EKG izi, (b) icerigi patlamis parlak ekran (imaging.bright_screen).
+        Fotograf yayin karesinden 2-4 kat fazla piksel tasir ve yayindan ayri pozlanir. Bos cikan yoklama artan
+        araliklarla yinelenir: her fotograf yayini ~1 sn yavaslatir ve pil harcar.
+        """
+        if self.probe:
+            return {"state": "capturing", "probe": self.probe[2]}
+        if self.pending or self.latched:
+            return None
+        weak = max((d for d in dets if d.cls == "ecg" and d.conf >= self.WEAK_CONF), key=lambda d: d.conf, default=None)
+        glare = None if weak else bright_screen(img)
+        if weak is None and glare is None:
+            if self._cue and now - self._cue[3] > 3.0:  # ipucu kayboldu: yeni sahne, bekleme sifirlanir
+                self._cue, self._probe_empty, self._probe_next = None, 0, float("-inf")
+            return None
+        kind, box = ("weak", weak.box) if weak else ("glare", glare[0])
+        since = now if self._cue is None or now - self._cue[3] > 0.6 else self._cue[2]  # kesintiden sonra sure bastan
+        self._cue = (kind, box, since, now)
+        out = {"state": "searching", "hint": kind, "hint_box": box}
+        if not self.can_photo() or now < max(self._hold_until, self._probe_next) or now - since < self.PROBE_AFTER_S:
+            return out
+        cid = self.new_id("probe")
+        if not self.request_photo(cid):
+            return out
+        self.probe = (cid, now + self.cfg.photo_timeout_s, kind, since)
+        self.on_event("probe", {"capture": cid, "hint": kind})
+        return {"state": "capturing", "probe": kind, "hint_box": box}
+
+    def _probe_result(self, data: bytes | None, img: np.ndarray | None, det: Detection | None) -> bool:
+        _, _, kind, since = self.probe
+        self.probe, now = None, self.clock()
+        if data is None:  # foto alinamadi: bu, belgenin olmadigini gostermez; kisa sure sonra yeniden dene
+            self._probe_next = now + 3.0
+            self.on_event("probe_empty", {"hint": kind, "count": self._probe_empty, "failed": True})
+            return True
+        if img is None or det is None or det.conf < self.PROBE_CONF:
+            self._probe_miss(now, kind)
+            return True
+        hit = self._find_recent(Fingerprint(crop(img, det.box)), now)
+        closer = det.cls == "ecg" and self._closer(hit, det.box)
+        if hit and not closer:  # ayni belge hala ekranda: yeni kayit yok
+            self._probe_empty, self._probe_next = 0, now + self.PROBE_AGAIN_S
+            self.on_event("probe_known", {"record": hit})
+            return True
+        cid, q = self.new_id(det.cls), assess(crop(img, det.box))
+        self._recheck = hit if closer else None
+        if closer:
+            self._upgrade.pop(hit, None)
+        else:
+            self.on_event("detected", {"capture": cid, "cls": det.cls})
+        self._since, self._req_at = since, since + self.PROBE_AFTER_S
+        self._finish(cid, Candidate(data, img, det, q, now), (data, img, det, q), note="yoklama_" + kind)
+        if self.latched and self.latched[0] == cid:
+            self._probe_empty, self._probe_next, self._probe_cid = 0, now + self.PROBE_AGAIN_S, cid
+        else:  # fotografta bile cok kucuk ("yaklasin" denildi): bos yoklama gibi seyrekles
+            self._probe_miss(now, kind, announce=False)
+        return True
+
+    def _probe_miss(self, now: float, kind: str, announce: bool = True) -> None:
+        self._probe_empty += 1
+        self._probe_next = now + self.PROBE_BACKOFF_S[min(self._probe_empty, len(self.PROBE_BACKOFF_S)) - 1]
+        if announce:
+            self.on_event("probe_empty", {"hint": kind, "count": self._probe_empty})
+
     # ------------------------------------------------------------ foto
     def on_photo(self, cid: str, data: bytes, img: np.ndarray | None, det: Detection | None) -> bool:
         """Telefondan gelen yuksek cozunurluklu foto. Uygun degilse video karesine duser."""
         with self._lock:
+            if self.probe and self.probe[0] == cid:
+                return self._probe_result(data, img, det)
             if not self.pending or self.pending[0] != cid:
                 return False
             _, best, _ = self.pending
@@ -215,10 +295,14 @@ class CaptureEngine:
 
     def photo_failed(self, cid: str) -> None:
         with self._lock:
-            if self.pending and self.pending[0] == cid:
+            if self.probe and self.probe[0] == cid:
+                self._probe_result(None, None, None)
+            elif self.pending and self.pending[0] == cid:
                 self._settle(cid, self.pending[1], "foto_alinamadi")
 
     def _expire_pending(self, now: float) -> None:
+        if self.probe and now > self.probe[1]:
+            self._probe_result(None, None, None)
         if self.pending and now > self.pending[2]:
             self._settle(self.pending[0], self.pending[1], "foto_zaman_asimi")
 
@@ -315,3 +399,5 @@ class CaptureEngine:
             self._upgrade.pop(cid, None)
             if self.latched and self.latched[0] == cid:
                 self.latched = None
+            if cid == self._probe_cid:  # yoklamayla cekilen belge okunamadi: beklemeden yeniden yoklanabilsin (hold suresi gecerli)
+                self._probe_next, self._probe_cid = float("-inf"), None

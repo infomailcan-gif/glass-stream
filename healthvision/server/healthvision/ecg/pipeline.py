@@ -238,8 +238,11 @@ def analyze(digital, lines: list[str], classifier=None, confirmed: dict | None =
     if m.quality < 0.6:
         out["issues"].append("low_signal_quality")
     weak = (limited or assumed) and (m.beats < 4 or m.quality < 0.4 or not m.hr)
-    # Dusuk cozunurlukte parcali cizgi / dagilmis atimlar "duzensiz ritim" gibi gorunur: sayi uretme
-    if limited and (digital.coverage < 0.7 or m.beats < 5 or (m.rr_cv or 0) > 0.35):
+    # Dusuk cozunurlukte parcali cizgi / dagilmis atimlar "duzensiz ritim" gibi gorunur: sayi uretme.
+    # Parcali cizgi + degisken RR birlikteyse kacan atim olasiligi yuksek: 116 benzetim sonucunda bu imzayi
+    # tasiyan 5 okumanin 4'u yanlisti (kalp hizi 6-15 /dk dusuk); eleyince kalan 111'de >10 hata 3 -> 1
+    # (2026-12-25, uzaklik + parlama olcumu). Gercek duzensiz ritim tam okunan cizgide yine bildirilir.
+    if limited and (digital.coverage < 0.7 or m.beats < 5 or (m.rr_cv or 0) > 0.35 or ((m.rr_cv or 0) > 0.22 and digital.coverage < 0.85)):
         weak = True
     if m.beats < 3 or weak:
         return {**out, "status": "insufficient", "message": "Yeterli sayıda kalp atımı güvenilir biçimde seçilemedi; ölçüm yapılmadı. EKG'ye daha yakından bakın."}

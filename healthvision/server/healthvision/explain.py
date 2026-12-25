@@ -205,6 +205,8 @@ def say_result(rec: dict, detail: str = "short") -> str:
 
 
 def say_low_quality(reasons: list[str]) -> str:
+    if "ekran_parlak" in reasons:  # monitor hem yayinda hem fotografta patlak: icerik secilemiyor
+        return "Ekran çok parlak, içerik seçilemiyor. Biraz yaklaşın ya da ekran parlaklığını kısın."
     if "parlama" in reasons:
         return "Belgede parlama var. Açıyı biraz değiştirin."
     if "karanlik" in reasons:

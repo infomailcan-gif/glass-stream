@@ -15,12 +15,13 @@ from collections import deque
 from . import __version__, explain, hardware, modelstore
 from .archive import Archive
 from .capture import Capture, CaptureEngine, Detection
-from .config import MODELS, Settings
+from .config import DATA, MODELS, Settings
 from .conversation import Conversation
 from .imaging import decode
 from .pipeline import Pipeline
 from .security import Devices, Vault, ensure_certificate
 from .speech import SpeechToText, TextToSpeech
+from .trace import LiveSummary, Trace
 from .worker import Worker
 
 
@@ -186,6 +187,11 @@ class Hub:
         self.ingest_times: deque[float] = deque(maxlen=60)
         self.last_detection: dict | None = None
         self.last_jpeg: bytes | None = None
+        self.preview: tuple[int, bytes] | None = None  # panel onizlemesi: (sira, JPEG); algilamayi BEKLEMEZ
+        self.viewers = 0  # acik MJPEG onizleme baglantisi
+        self.trace, self._live_sum = Trace(DATA / "logs"), LiveSummary()
+        self.clients: dict[str, dict] = {}  # telefonun bildirdigi durum (ses yolu, yayin boyutu); kara kutu icin
+        self._photo_asked: dict[str, float] = {}
         self._said: dict[str, float] = {}
         self._fail: tuple[str, int, float, str] | None = None  # son okunamayan canli kayit: (id, art arda sayi, zaman, tur)
         self._stop = threading.Event()
@@ -218,25 +224,34 @@ class Hub:
             self.stt.error = repr(e)[:200]
         self.push_state()
 
-    def _warm_once(self) -> None:
+    def _warm_once(self, warm: bool = True) -> None:
         for w in (self.ecg, self.ocr):
-            if w.state == "ready" and not w._lock.locked():  # is varken araya girme
+            if warm and w.state == "ready" and not w._lock.locked():  # is varken araya girme
                 try:
                     w.call("warm", timeout=30)
-                except Exception:
-                    pass
+                except Exception as e:
+                    self.trace.log("worker_error", name=w.name, error=str(e).splitlines()[0][:160])
+            if w.revive():  # oldu ya da takildigi icin kapatildiysa ilk analizi bekletmeden hemen yeniden kur
+                self.trace.log("worker_revive", name=w.name, restarts=w.restarts, error=(w.error or "").splitlines()[0][:120] if w.error else None)
+                self.push_state()
 
     def _keep_warm(self) -> None:
-        """Tarama acikken isciler 15 sn'de bir kisa bir cagriyla sicak tutulur (ilk analiz gecikmesin)."""
-        while not self._stop.wait(15):
-            if self.session is not None:
-                self._warm_once()
+        """Isciler 15 sn'de bir kisa bir cagriyla sicak tutulur; olen isci 5 sn icinde fark edilip yeniden baslatilir.
+
+        Tarama kapaliyken de calisir: acilde ilk bakista soguk baslangic (~12 sn) odenmemeli.
+        """
+        n = 0
+        while not self._stop.wait(5):
+            n += 1
+            self._warm_once(warm=n % 3 == 0)
 
     def stop(self) -> None:
         self._stop.set()
         self.llm.stop()
         self.ocr.stop()
         self.ecg.stop()
+        self.trace.log("server_stop")
+        self.trace.close()
         self.archive.close()
 
     # ------------------------------------------------------------ yayin
@@ -257,12 +272,14 @@ class Hub:
             if q.qsize() < 500:
                 q.put_nowait(text)
 
-    def speak(self, text: str, level: str = "info", dedupe_s: float = 20) -> None:
+    def speak(self, text: str, level: str = "info", dedupe_s: float = 20, tag: str | None = None) -> None:
+        """tag: kara kutuya yazilacak ad. Sonuc cumleleri (olcum degeri icerir) gunluge METIN olarak yazilmaz."""
         now = time.time()
         if now - self._said.get(text, 0) < dedupe_s:
             return
         self._said = {k: t for k, t in self._said.items() if now - t < 300}
         self._said[text] = now
+        self.trace.log("speak", what=tag or text[:80], level=level, listeners=sum("speech" in m["caps"] for m in list(self.mobiles.values())))
         self.emit({"type": "hv_speak", "id": uuid.uuid4().hex[:10], "text": text, "level": level, "time": now})
 
     # ------------------------------------------------------------ oturum
@@ -270,19 +287,31 @@ class Hub:
         self.engine.reset()
         self._fail = None
         self.session = {"id": uuid.uuid4().hex[:10], "started": time.time(), "source": source, "captures": 0}
+        self.trace.log("session_start", id=self.session["id"], source=source, version=__version__, ecg=self.ecg.state, ocr=self.ocr.state,
+                       detector=self.detector is not None, can_photo=self._can_photo())
         threading.Thread(target=self._warm_once, daemon=True).start()
         self.push_state()
         return self.session
 
     def stop_session(self) -> None:
-        self.session, self.last_detection, self.last_jpeg = None, None, None
+        if self.session:
+            self.trace.log("session_stop", id=self.session["id"], captures=self.session["captures"], frames=self.frames.received, dropped=self.frames.dropped)
+        self.session, self.last_detection, self.last_jpeg, self.preview = None, None, None, None
         self.engine.reset()
         self.push_state()
 
     def on_frame(self, jpeg: bytes, seq: int | None) -> None:
         self.ingest_times.append(time.time())
         if self.session:  # oturum yoksa kare islenmez ve tutulmaz
+            self.preview = ((self.preview[0] + 1) if self.preview else 1, jpeg)
             self.frames.put(jpeg, seq)
+
+    def client_status(self, name: str, d: dict) -> None:
+        """Telefonun kendi durumu (ses yolu, gozluk yayini). Degisince kara kutuya yazilir: 'ses neden gelmedi' sorusunun cevabi."""
+        keep = {k: d.get(k) for k in ("audio_out", "audio_private", "can_speak", "speech_on", "stream_w", "stream_h", "stream_fps", "sent_fps", "rtt_ms", "battery", "photo_ms", "app")}
+        if self.clients.get(name) != keep:
+            self.clients[name] = keep
+            self.trace.log("client", name=name, **{k: v for k, v in keep.items() if v is not None})
 
     @staticmethod
     def _rate(d: deque) -> float:
@@ -310,12 +339,18 @@ class Hub:
                 self.detector_error = repr(e)[:200]
                 continue
             self.last_jpeg = jpeg
-            self.proc_times.append(time.time())
-            for k, x in (("decode", (t1 - t0) * 1000), ("detect", (t2 - t1) * 1000), ("frame_age", (time.time() - t_in) * 1000)):
+            now = time.time()
+            self.proc_times.append(now)
+            for k, x in (("decode", (t1 - t0) * 1000), ("detect", (t2 - t1) * 1000), ("frame_age", (now - t_in) * 1000)):
                 self.lat[k] = round(0.8 * self.lat[k] + 0.2 * x, 1) if self.lat[k] else round(x, 1)
             self.last_detection = st
-            self.emit({"type": "hv_live", "seq": seq, **st, "latency": self.lat, "fps": {"in": self._rate(self.ingest_times), "ai": self._rate(self.proc_times)}})
-            rest = 1 / (3.0 if self.answering else self.cfg.detect_fps) - (time.perf_counter() - t0)
+            fps = {"in": self._rate(self.ingest_times), "ai": self._rate(self.proc_times)}
+            self.emit({"type": "hv_live", "seq": seq, **st, "latency": self.lat, "fps": fps})
+            self._live_sum.add(st, dets, img.shape)
+            if (s := self._live_sum.due(now)) is not None:
+                self.trace.log("live", **s, fps=fps, detect_ms=self.lat["detect"], age_ms=self.lat["frame_age"])
+            # Analiz surerken algilama seyreltilir: islemci sayisallastirma ve yazi okumaya kalir, sonuc daha erken gelir
+            rest = 1 / (3.0 if self.answering else 4.0 if self.pipe.active else self.cfg.detect_fps) - (time.perf_counter() - t0)
             if rest > 0:
                 self._stop.wait(rest)
 
@@ -326,6 +361,8 @@ class Hub:
     def _request_photo(self, cid: str) -> bool:
         ok = self._can_photo()
         if ok:
+            self._photo_asked = {k: t for k, t in self._photo_asked.items() if time.time() - t < 60}
+            self._photo_asked[cid] = time.time()
             self.emit({"type": "hv_capture_request", "id": cid})
         return ok
 
@@ -334,6 +371,10 @@ class Hub:
         det = None
         if img is not None and self.detector is not None:
             det = next((d for d in self.detector.scan(img) if d.conf >= 0.35), None)
+        asked = self._photo_asked.pop(cid, None)
+        self.trace.log("photo", capture=cid, kb=len(data) // 1024, size=None if img is None else f"{img.shape[1]}x{img.shape[0]}",
+                       wait_ms=None if asked is None else int((time.time() - asked) * 1000), det=None if det is None else [det.cls, round(det.conf, 2)],
+                       bright=None if img is None else round(float((img[::4, ::4].max(2) >= 245).mean()), 3))
         return self.engine.on_photo(cid, data, img, det)
 
     def upload(self, data: bytes, kind: str) -> str:
@@ -357,10 +398,13 @@ class Hub:
     def _on_capture(self, cap: Capture) -> None:
         if self.session:
             self.session["captures"] += 1
+        self.trace.log("captured", capture=cap.id, cls=cap.cls, source=cap.source, note=cap.meta.get("note"), timing=cap.meta.get("timing"),
+                       quality=cap.quality.score if cap.quality else None, reasons=cap.quality.reasons if cap.quality else None)
         self.emit({"type": "hv_event", "event": "captured", "capture": cap.id, "cls": cap.cls, "source": cap.source, "quality": cap.quality.dict() if cap.quality else None})
         self.pipe.submit(cap)
 
     def _on_capture_event(self, ev: str, d: dict) -> None:
+        self.trace.log("event", event=ev, **d)
         self.emit({"type": "hv_event", "event": ev, **d})
         if ev == "detected":
             if not (self._fail and time.time() - self._fail[2] < 45):  # sessiz yeniden denemede tekrar anons etme
@@ -369,19 +413,31 @@ class Hub:
             self.speak(explain.say_low_quality(["uzak"]), dedupe_s=8)
         elif ev == "low_quality":
             self.speak(explain.say_low_quality(d["reasons"]), dedupe_s=15)
+        elif ev in ("probe_empty", "probe_known"):
+            # Onceki uygulama surumu "Fotograf cekiliyor" yazisini ancak bu olayla kaldirir (ses YOK: speak cagrilmaz)
+            self.emit({"type": "hv_event", "event": "too_far", "silent": True})
+            if ev == "probe_empty" and d.get("hint") == "glare" and d.get("count", 0) >= 2 and not d.get("failed"):
+                # Ekran yayinda da fotografta da patlak: hekim neden okunmadigini bilsin
+                self.speak(explain.say_low_quality(["ekran_parlak"]), dedupe_s=90)
 
     def _on_pipeline(self, ev: str, d: dict) -> None:
         if ev == "record":
             rec = d["record"]
+            e = rec.get("ecg") or {}
+            self.trace.log("record", id=rec["id"], kind=rec["kind"], status=rec["status"], source=rec.get("source"), note=rec.get("note"), ms=rec.get("analysis_ms"),
+                           timing=rec.get("timing"), size=f"{rec.get('width')}x{rec.get('height')}", limited=e.get("limited"), issues=e.get("issues"),
+                           coverage=e.get("coverage"), reliability=e.get("reliability"), lab_n=len((rec.get("lab") or {}).get("results", [])) or None,
+                           signal=d.get("signal") if rec["kind"] == "ecg" else None)
             live = rec.get("source") in ("dat_photo", "video_frame")
             if live and (self._upgrade_failed(rec) or self._retry_or_settle(rec)):
                 return
             self.emit({"type": "hv_record", "record": rec})
             urgent = rec["kind"] == "ecg" and any(f.get("urgent") for f in rec["ecg"].get("findings", []))
-            self.speak(explain.say_result(rec, self.cfg.speech_detail), "attention" if urgent else "info", dedupe_s=1)
+            self.speak(explain.say_result(rec, self.cfg.speech_detail), "attention" if urgent else "info", dedupe_s=1, tag=f"result:{rec['kind']}:{rec['status']}")
             if live and rec["kind"] == "ecg" and rec["status"] == "ok" and rec["ecg"].get("limited"):
                 self.engine.allow_upgrade(rec["id"])  # yaklasilirsa ayrintili olcum icin yeniden cekilir
         else:
+            self.trace.log("pipeline", event=ev, **{k: v for k, v in d.items() if k in ("capture", "cls", "detail", "record")})
             self.emit({"type": "hv_event", "event": ev, **d})
             if ev == "error":
                 self.speak("Belge analiz edilemedi. Orijinal fotoğraf saklandı.")
@@ -422,14 +478,15 @@ class Hub:
         self.engine.forget(rec["id"])
         self.engine.hold(1.0 if streak < self.cfg.read_retries else 8.0)
         self.emit({"type": "hv_record", "record": rec, "retry": True})
-        self.speak(explain.say_result(rec, self.cfg.speech_detail), dedupe_s=30)
+        self.speak(explain.say_result(rec, self.cfg.speech_detail), dedupe_s=30, tag=f"result:{rec['kind']}:{rec['status']}")
         return True
 
     # ------------------------------------------------------------ durum
     def services(self) -> dict[str, dict]:
         q = self.pipe.queues
         return {
-            "camera_streaming": {"ready": True, "sources": self.sources, "fps": self._rate(self.ingest_times), "relay": self.relay_state},
+            "camera_streaming": {"ready": True, "sources": self.sources, "fps": self._rate(self.ingest_times), "relay": self.relay_state, "viewers": self.viewers,
+                                 "clients": self.clients},
             "document_detection": self.detector.health() if self.detector else {"ready": False, "error": self.detector_error or "yukleniyor"},
             "medical_capture": {"ready": self.detector is not None, "session": bool(self.session), "received": self.frames.received, "dropped": self.frames.dropped},
             "image_quality": {"ready": True},

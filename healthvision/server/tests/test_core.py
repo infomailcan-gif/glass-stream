@@ -223,6 +223,44 @@ def test_small_ecg_crop_is_upscaled():
     assert s2 == 1.0 and same is big
 
 
+def test_glare_is_flattened_only_when_saturated():
+    from healthvision.workers import flatten_glare
+
+    normal = page(1)
+    same, sat, used = flatten_glare(normal)
+    assert same is normal and sat < 0.2 and not used  # parlama yoksa goruntuye dokunulmaz
+    ink = (page(1)[..., 0] < 128)[..., None]
+    scan = np.where(ink, np.uint8(8), np.uint8(255)).repeat(3, 2).astype(np.uint8)  # temiz tarama: zemin doymus ama yazi simsiyah
+    same, sat, used = flatten_glare(scan)
+    assert same is scan and sat > 0.8 and not used
+    washed = np.where(ink, np.array([205, 170, 70], np.uint8), np.array([255, 252, 150], np.uint8)).astype(np.uint8)  # mavi-yesil patlak, yazi soluk
+    out, sat, used = flatten_glare(washed)
+    assert used and sat > 0.8 and out.shape == washed.shape and (out[..., 0] == out[..., 2]).all()
+    g, w = out[..., 0], cv2.cvtColor(washed, cv2.COLOR_BGR2GRAY)
+    spread = lambda a: float(np.percentile(a, 99.5) - np.percentile(a, 0.5))  # noqa: E731
+    assert spread(g) > 200 > spread(w) and g[ink[..., 0]].mean() < 90 and g[~ink[..., 0]].mean() > 220
+
+
+def test_patchy_and_irregular_low_res_trace_is_refused():
+    """Parcali cizgi + degisken RR: kacan atim olasiligi yuksek (olcumde bu imzali 5 okumanin 4'u yanlisti)."""
+    from healthvision.ecg.digitizer import Digital, Segment
+    from healthvision.ecg.pipeline import analyze
+
+    t = np.arange(5000) / 500
+    beats = np.cumsum([0.5] + [0.7, 0.95] * 5)
+    g = lambda c, w, a: a * np.exp(-((t - c) ** 2) / (2 * w**2))  # noqa: E731
+    x = sum(g(b - 0.16, 0.02, 0.15) + g(b, 0.01, 1.1) + g(b + 0.03, 0.01, -0.25) + g(b + 0.27, 0.045, 0.3) for b in beats if b < 9.6)[None].astype(np.float32)
+
+    def run(cov):
+        d = Digital(x, [Segment("II", 0, 0, 10, True)], "x", 0.1, (10, 10), np.zeros((1, 1, 3), np.uint8), cov, 1, "cpu", 2000, [])
+        return analyze(d, [], assume=True, native_px_mm=3.8)
+
+    full = run(1.0)
+    assert full["status"] == "ok" and 0.22 < full["measures"]["rr_cv"] < 0.35  # tam okunan cizgide duzensizlik bildirilir
+    assert "düzensiz" in explain.say_result({"kind": "ecg", "ecg": full}, "detailed")
+    assert run(0.8)["status"] == "insufficient" and run(0.9)["status"] == "ok"
+
+
 def test_single_lead_gets_no_twelve_lead_findings():
     from healthvision.ecg.pipeline import analyze
 
@@ -408,6 +446,174 @@ def test_low_res_stream_frame_still_requests_photo():
     far = Rig(photo=True)  # belge kadrajin %8'i: fotografta bile yetersiz -> foto istemeden "yaklasin"
     far.e.can_photo = lambda: True
     assert look(far, (0.3, 0.4, 0.7, 0.6))["state"] == "low_quality" and far.e.pending is None and "low_quality" in far.events
+
+
+class ProbeRig(Rig):
+    """Foto cekebilen telefon; istenen fotograflarin kimligi ve olay adlari saklanir."""
+
+    def __init__(self, can=True):
+        super().__init__(photo=True)
+        self.asked, self.named = [], []
+        self.e.request_photo = lambda cid: bool(self.asked.append((cid, self.t))) or True
+        self.e.on_event = lambda k, d: (self.events.append(k), self.named.append((k, d)))
+        self.e.can_photo = lambda: can
+
+    def look(self, frame, sec, dets=()):
+        s = None
+        for _ in range(int(sec * 8)):
+            self.t += 0.125
+            s = self.e.on_frame(b"x", frame, list(dets))
+        return s
+
+
+def washed_screen():
+    """Los ortamda patlamis monitor: mavi kanal doymus, icerik yok (gercek oturum 2026-12-25'teki kare gibi)."""
+    f = np.full((1280, 720, 3), 45, np.uint8)
+    f[660:1060, 10:710] = (255, 236, 120)
+    return f
+
+
+def test_bright_screen_is_found_and_small_lights_are_not():
+    from healthvision.imaging import bright_screen
+
+    hit = bright_screen(washed_screen())
+    assert hit and abs(hit[0][1] - 660 / 1280) < 0.03 and abs(hit[0][3] - 1060 / 1280) < 0.03 and hit[1] > 0.9
+    lamp = np.full((1280, 720, 3), 45, np.uint8)
+    lamp[20:60, 300:420] = 255  # tavan lambasi: kucuk
+    assert bright_screen(lamp) is None and bright_screen(np.full((1280, 720, 3), 180, np.uint8)) is None
+    assert bright_screen(cv2.resize(page(1), (720, 1280))) is None  # okunabilen belge: patlak ekran degil (algilayici zaten gorur)
+
+
+def test_washed_out_screen_is_probed_with_a_photo():
+    """Canli yayinda ekran patlak, algilayici kor: fotografla yoklanir; fotografta EKG varsa analiz edilir."""
+    r, big = ProbeRig(), cv2.resize(page(1), None, fx=2, fy=2)
+    s = r.look(washed_screen(), 0.75)
+    assert s["state"] == "searching" and s["hint"] == "glare" and not r.asked  # ipucu 1 sn surmeden foto istenmez
+    assert r.look(washed_screen(), 0.75)["state"] == "capturing" and len(r.asked) == 1 and "probe" in r.events
+    assert r.e.on_photo(r.asked[0][0], b"photo", big, Detection("ecg", 0.9, (0, 0, 1, 1)))
+    assert len(r.caps) == 1 and r.caps[0].source == "dat_photo" and r.caps[0].data == b"photo" and r.caps[0].meta["note"] == "yoklama_glare"
+    assert r.caps[0].cls == "ecg" and r.events.count("detected") == 1
+    r.look(washed_screen(), 12)  # ayni ekrana bakmaya devam: hemen yeniden cekmez
+    assert len(r.asked) == 1
+    r.look(washed_screen(), 6)  # arada bir yeniden yoklar; ayni belgeyse yeni kayit yok
+    assert len(r.asked) == 2
+    r.e.on_photo(r.asked[1][0], b"again", big, Detection("ecg", 0.9, (0, 0, 1, 1)))
+    assert len(r.caps) == 1 and "probe_known" in r.events and r.events.count("detected") == 1
+    r.look(washed_screen(), 16)  # ekranda YENI bir EKG acildi: yoklama onu yakalar
+    r.e.on_photo(r.asked[2][0], b"new", cv2.resize(page(7), None, fx=2, fy=2), Detection("ecg", 0.9, (0, 0, 1, 1)))
+    assert len(r.caps) == 2 and r.caps[1].data == b"new"
+
+
+def test_empty_probe_backs_off_and_resets_when_scene_changes():
+    room, times, r2 = np.full((1280, 720, 3), 45, np.uint8), [], ProbeRig()
+    for _ in range(4):  # her yoklamaya "belge yok" cevabi
+        while len(r2.asked) == len(times):
+            r2.look(washed_screen(), 0.125)
+        times.append(r2.t)
+        r2.e.on_photo(r2.asked[-1][0], b"p", washed_screen(), None)
+    gaps = np.diff(times)
+    assert 5.9 < gaps[0] < 7 and 11.9 < gaps[1] < 13 and 19.9 < gaps[2] < 21  # 6, 12, 20 sn: pil ve yayin korunur
+    assert r2.events.count("probe_empty") == 4 and [d["count"] for k, d in r2.named if k == "probe_empty"] == [1, 2, 3, 4] and not r2.caps
+    r2.look(room, 4)  # baska yere bakildi
+    r2.look(washed_screen(), 1.5)  # yeni sahne: bekleme sifirlanir
+    assert len(r2.asked) == 5
+
+
+def test_weak_ecg_trace_is_probed_but_weak_lab_is_not():
+    r, room, box = ProbeRig(), np.full((1280, 720, 3), 90, np.uint8), (0.1, 0.4, 0.9, 0.7)
+    r.look(room, 3, [Detection("lab", 0.4, box)])
+    assert not r.asked  # tahlilde zayif iz yanlis alarm kaynagi: yoklanmaz
+    r.look(room, 0.5, [Detection("ecg", 0.2, box)])
+    assert not r.asked  # 0,30'un alti iz sayilmaz
+    s = r.look(room, 1.25, [Detection("ecg", 0.4, box)])
+    assert s["state"] == "capturing" and s["probe"] == "weak" and len(r.asked) == 1
+    r.e.on_photo(r.asked[0][0], b"p", cv2.resize(page(1), None, fx=2, fy=2), Detection("ecg", 0.45, (0, 0, 1, 1)))
+    assert not r.caps and "probe_empty" in r.events  # fotografta da emin degil: analiz yok
+    r.look(room, 7, [Detection("ecg", 0.4, box)])
+    r.e.on_photo(r.asked[1][0], b"p2", cv2.resize(page(1), None, fx=2, fy=2), Detection("ecg", 0.8, (0, 0, 1, 1)))
+    assert len(r.caps) == 1 and r.caps[0].meta["note"] == "yoklama_weak"
+
+
+def test_no_probe_without_photo_or_while_capturing():
+    r = ProbeRig(can=False)
+    assert r.look(washed_screen(), 5)["state"] == "searching" and not r.asked and "probe" not in r.events
+    n = ProbeRig()  # normal akis: belge net goruluyor -> yoklama devreye girmez
+    n.look(page(1), 1.0, [Detection("ecg", 0.9, (0.0, 0.0, 1.0, 1.0))])
+    assert n.e.pending and len(n.asked) == 1 and "probe" not in n.events
+    n.look(washed_screen(), 3)  # foto beklenirken belge kayboldu: ikinci (yoklama) fotografi istenmez
+    assert len(n.asked) == 1
+
+
+def test_probe_photo_failure_retries_soon_and_tiny_ecg_says_come_closer():
+    r = ProbeRig()
+    r.look(washed_screen(), 1.5)
+    r.e.photo_failed(r.asked[0][0])
+    assert r.e.probe is None and not r.caps
+    r.look(washed_screen(), 3.5)
+    assert len(r.asked) == 2  # foto alinamadi: 3 sn sonra yeniden
+    small = cv2.resize(page(1), (500, 360))  # 0,18 MP
+    r.e.on_photo(r.asked[1][0], b"p", small, Detection("ecg", 0.9, (0, 0, 1, 1)))
+    assert not r.caps and "too_far" in r.events
+    r.look(washed_screen(), 5)
+    assert len(r.asked) == 2  # "yaklasin" dedikten sonra ust uste cekmez
+    r.look(washed_screen(), 2)
+    assert len(r.asked) == 3
+
+
+def test_unreadable_probe_capture_can_be_retried_after_hold():
+    r, big = ProbeRig(), cv2.resize(page(1), None, fx=2, fy=2)
+    r.look(washed_screen(), 1.5)
+    r.e.on_photo(r.asked[0][0], b"p", big, Detection("ecg", 0.9, (0, 0, 1, 1)))
+    r.e.forget(r.caps[0].id)  # analiz "okunamadi" dedi (hub): belge unutulur, kisa bekleme
+    r.e.hold(1.0)
+    r.look(washed_screen(), 0.75)
+    assert len(r.asked) == 1
+    r.look(washed_screen(), 3)
+    assert len(r.asked) == 2
+    r.e.on_photo(r.asked[1][0], b"p2", big, Detection("ecg", 0.9, (0, 0, 1, 1)))
+    assert len(r.caps) == 2 and r.events.count("detected") == 2
+
+
+def test_worker_is_revived_after_a_hung_call():
+    """Takilan cagri sureci kapatir; servis bir sonraki analizi beklemeden arka planda yeniden kurulmali."""
+    import time as _t
+
+    from healthvision.worker import Worker, WorkerError
+
+    w = Worker("t", "threading:Event", start_timeout=60)
+    try:
+        assert w.call("is_set", timeout=60) is False and not w.revive()  # saglikliyken dokunulmaz
+        with pytest.raises(WorkerError):
+            w.call("wait", 30, timeout=0.6)
+        assert w.state == "error" and not w.health()["ready"]
+        assert w.revive()
+        for _ in range(300):
+            if w.state == "ready":
+                break
+            _t.sleep(0.1)
+        assert w.state == "ready" and w.restarts == 1 and w.call("is_set", timeout=60) is False
+    finally:
+        w.stop()
+    assert not w.revive()  # kapatilan servis yeniden baslatilmaz
+
+
+def test_trace_writes_events_without_content(tmp_path):
+    import json
+
+    from healthvision.trace import LiveSummary, Trace
+
+    t = Trace(tmp_path)
+    s = LiveSummary()
+    s.add({"state": "searching", "hint": "glare"}, [Detection("ecg", 0.41, (0.1, 0.4, 0.9, 0.7))], (1280, 720, 3))
+    s.add({"state": "searching"}, [], (1280, 720, 3))
+    assert s.due(s.t0 + 0.5) is None
+    row = s.due(s.t0 + 1.1)
+    assert row == {"n": 2, "size": "720x1280", "states": {"searching": 2}, "best": ("ecg", 0.41, 0.24), "hint": "glare"} and s.n == 0
+    t.log("live", **row)
+    t.log("speak", what="result:ecg:ok")
+    t.close()
+    lines = [json.loads(x) for x in next(tmp_path.glob("trace-*.jsonl")).read_text(encoding="utf-8").splitlines()]
+    assert [x["ev"] for x in lines] == ["live", "speak"] and lines[0]["best"] == ["ecg", 0.41, 0.24]
 
 
 def test_hold_delays_recapture_after_failed_read():

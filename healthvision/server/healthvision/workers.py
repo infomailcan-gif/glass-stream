@@ -32,6 +32,35 @@ def upscale_small(img: np.ndarray, target: int = 2300, max_scale: float = 4.0, s
     return cv2.addWeighted(img, 1 + sharpen, blur, -sharpen, 0), s
 
 
+def flatten_glare(img: np.ndarray, min_saturated: float = 0.2, min_floor: float = 50.0) -> tuple[np.ndarray, float, bool]:
+    """Asiri pozlanmis (parlak monitor) EKG kirpintisinda cizgiyi belirginlestir. Doner: (goruntu, doygun piksel orani, uygulandi mi).
+
+    Yalnizca PARLAMA imzasinda uygulanir: zemin doymus (>= min_saturated) VE murekkep solmus (en az doymus kanalin
+    en koyu %1'i >= min_floor). Beyaz zeminli temiz tarama da "doygun"dur ama cizgisi simsiyahtir (%1 = 2-16):
+    ona dokunulmaz. Uygulaninca en az doymus renk kanali alinir (sicak ortam isiginda ekran mavi-yesile kayar,
+    kirmizi kanal patlamaz), buyuk olcekli arka plana bolunur ve kontrast gerilir. Dogrusal islemdir, uretken
+    degildir; orijinal dosya degismeden saklanir.
+
+    Olcum (2026-12-25): 18 foto, 950 piksel, benzetilmis 2 kat asiri pozlama: sonuc 11/18 -> 16/18, hepsi kalp
+    hizi +-5 (parlama yokken 18/18, islemsiz 17/18). Gercek gozluk karesi (parlak ekrandaki EKG, doygun %29,
+    en koyu %1 = 70): cizgi kapsamasi 0,62 -> 0,93, "okunamadi" -> okundu. 3,5 kat ve ustu pozlamada cizgi
+    goruntude kalmiyor: hicbir on isleme geri getirmiyor (1-3/18). Kanal germe / CLAHE denendi, daha kotu.
+    """
+    sat = float((img.max(2) >= 250).mean())
+    if sat < min_saturated:
+        return img, sat, False
+    ch = int(np.argmin([(img[..., c] >= 250).mean() for c in range(3)]))
+    if float(np.percentile(img[..., ch], 1)) < min_floor:
+        return img, sat, False  # zemin parlak ama cizgi koyu: parlama degil, temiz belge
+    g = img[..., ch].astype(np.float32) + 1
+    k = max(15, (min(img.shape[:2]) // 12) | 1)
+    bg = cv2.GaussianBlur(cv2.morphologyEx(g, cv2.MORPH_CLOSE, np.ones((k, k), np.uint8)), (0, 0), k / 2) + 1
+    r = np.clip(g / bg, 0, 1.2)
+    lo, hi = np.percentile(r, (0.5, 99.0))
+    u = (np.clip((r - lo) / max(0.05, hi - lo), 0, 1) * 255).astype(np.uint8)
+    return cv2.cvtColor(u, cv2.COLOR_GRAY2BGR), sat, True
+
+
 class OcrService:
     """Laboratory OCR Service + genel belge OCR."""
 
@@ -171,13 +200,16 @@ class EcgService:
         if box is not None:
             img = crop(img, box, pad=0.04)  # perspektifi sayisallastirici kendi izgarasindan duzeltir
         src = [img.shape[1], img.shape[0]]
-        img, up = upscale_small(img)
+        img, glare, deglared = flatten_glare(img)  # parlak monitor: yalnizca parlama imzasinda devreye girer
+        # Gozluk fotografi araliginda (650-1300 px) 1900 hem daha hizli hem daha isabetli: 54/54 sonuc, hepsi
+        # kalp hizi +-5, 1,7 sn (2300: 52/54, 2,4 sn; 1600: 45/54). Daha buyuk girdide olculmus 2300 kalir.
+        img, up = upscale_small(img, 1900 if max(img.shape[:2]) < 1400 else 2300)
         d = self.dz.run(img)
         release_memory()
         native = round(d.px_per_mm[0] / up, 2) if d.px_per_mm[0] else 0.0  # cekimdeki gercek cozunurluk
         return {"ms": d.ms, "device": d.device, "layout": d.layout, "aligned": encode_jpeg(d.aligned), "rows": d.rows, "segments": [asdict(s) for s in d.segments],
                 "meta": {"layout": d.layout, "layout_cost": d.layout_cost, "coverage": d.coverage, "issues": d.issues, "px_per_mm": d.px_per_mm,
-                         "upscale": round(up, 2), "source_px": src, "native_px_per_mm": native}}
+                         "upscale": round(up, 2), "source_px": src, "native_px_per_mm": native, "saturated": round(glare, 3), "deglared": deglared}}
 
     def analyze(self, rows: np.ndarray, segments: list[dict], meta: dict, lines: list[str], confirmed: dict | None = None) -> dict:
         from .ecg.digitizer import Digital, Segment

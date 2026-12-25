@@ -58,6 +58,28 @@ def glare_ratio(img: np.ndarray) -> float:
     return float(blob.mean())
 
 
+def bright_screen(img: np.ndarray, min_area: float = 0.06) -> tuple[Box, float] | None:
+    """Kadrajda icerigi patlamis parlak bir dikdortgen (monitor) var mi? Doner: (kutu, dikdortgeni doldurma orani).
+
+    Gozluk kamerasi pozlamayi sahnenin tamamina gore ayarlar: cevre lossa, beyaz zeminli belge acik monitor
+    canli yayinda tamamen patlar (gercek oturum 2026-12-25: ekran bolgesinde mavi kanalin %85'i 255, yerel
+    kontrast ~0) ve algilayici hicbir sey goremez. Karar o zaman fotografa birakilir (capture.CaptureEngine).
+    Olcut en parlak KANALDIR: sicak ortam isiginda ekran mavi-yesile kayar, gri ortalamasi 200'de kalir.
+    """
+    h, w = img.shape[:2]
+    k = 160 / max(h, w)
+    s = cv2.resize(img, None, fx=k, fy=k, interpolation=cv2.INTER_AREA) if k < 1 else img
+    m = cv2.morphologyEx((s.max(2) >= 250).astype(np.uint8), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))  # gercekten doymus
+    n, _, st, _ = cv2.connectedComponentsWithStats(m, 8)
+    if n < 2:
+        return None
+    x, y, bw, bh, area = (int(v) for v in st[1 + int(np.argmax(st[1:, cv2.CC_STAT_AREA]))])
+    if area < min_area * m.size or area < 0.55 * bw * bh or not 0.25 < bw / max(1, bh) < 4.0:
+        return None  # kucuk (tavan lambasi), daginik (yansima) ya da serit bicimli: ekran degil
+    sh, sw = m.shape
+    return (x / sw, y / sh, (x + bw) / sw, (y + bh) / sh), round(area / (bw * bh), 3)
+
+
 def assess(img: np.ndarray) -> Quality:
     """Belge kirpintisinin kalitesi. Esikler sentetik + gercek test goruntuleriyle secildi (docs/TEST_RAPORU.md)."""
     h, w = img.shape[:2]

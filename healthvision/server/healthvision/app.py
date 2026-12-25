@@ -19,7 +19,7 @@ from pathlib import Path
 import uvicorn
 import websockets
 from fastapi import Body, FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from . import DISCLAIMER, __version__, export, hardware, modelstore
@@ -239,6 +239,34 @@ def live_jpg():
     return Response(hub.last_jpeg, media_type="image/jpeg")
 
 
+@app.get("/api/live.mjpg")
+async def live_mjpg(req: Request):
+    """Panel icin kesintisiz onizleme (MJPEG). Kareler telefondan geldigi anda iletilir, algilamayi BEKLEMEZ.
+
+    Eskiden panel her algilama mesajinda /api/live.jpg'yi yeniden istiyordu: istek bitmeden yenisi gelince
+    tarayici yarim kalan resmi atiyor, goruntu takiliyor ve algilama hizina (en cok 10 kare/sn) bagli kaliyordu.
+    Yavas istemcide eski kareler atlanir: gecikme birikmez.
+    """
+    async def gen():
+        last, idle = 0, 0.0
+        hub.viewers += 1
+        try:
+            while not await req.is_disconnected():
+                p = hub.preview
+                if p is None or p[0] == last:
+                    await asyncio.sleep(0.015)
+                    idle += 0.015
+                    if idle > 20 and hub.session is None:
+                        return  # tarama kapali: baglantiyi acik tutma (panel oturum baslayinca yeniden baglanir)
+                    continue
+                last, idle = p[0], 0.0
+                yield b"--hv\r\nContent-Type: image/jpeg\r\nContent-Length: " + str(len(p[1])).encode() + b"\r\n\r\n" + p[1] + b"\r\n"
+        finally:
+            hub.viewers -= 1
+
+    return StreamingResponse(gen(), media_type="multipart/x-mixed-replace; boundary=hv")
+
+
 # ---------------------------------------------------------------- kayitlar
 def _rec(rid: str) -> dict:
     r = hub.archive.get(rid)
@@ -403,6 +431,7 @@ async def ingest(ws: WebSocket):
     if not await _ws_open(ws):
         return
     hub.sources += 1
+    hub.trace.log("ingest_open", sources=hub.sources)
     hub.push_state()
     seq = None
     try:
@@ -421,6 +450,7 @@ async def ingest(ws: WebSocket):
         pass
     finally:
         hub.sources -= 1
+        hub.trace.log("ingest_close", sources=hub.sources, received=hub.frames.received, dropped=hub.frames.dropped)
         hub.push_state()
 
 
@@ -447,6 +477,9 @@ async def ws_mobile(ws: WebSocket):
             t = b.get("type")
             if t == "hello":
                 me["caps"] = set(b.get("caps") or [])
+                hub.trace.log("mobile_hello", caps=sorted(me["caps"]), panel=me["panel"], app=str(b.get("app") or "")[:40] or None)
+            elif t == "status" and not me["panel"]:
+                hub.client_status("phone", b)
             elif t == "ping":
                 await send({"type": "pong", "t": b.get("t")})
             elif t == "ask":
@@ -466,6 +499,8 @@ async def ws_mobile(ws: WebSocket):
     finally:
         p.cancel()
         hub.mobiles.pop(id(me), None)
+        if not me["panel"]:
+            hub.trace.log("mobile_bye", caps=sorted(me["caps"]))
         hub.push_state()
 
 
