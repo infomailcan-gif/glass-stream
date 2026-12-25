@@ -438,10 +438,10 @@ class Hub:
         elif ev == "duplicate":
             self._say_known(d.get("record"))
         elif ev == "too_far":
-            self.speak(explain.say_low_quality(["uzak"]), dedupe_s=8)
+            self.speak(explain.say_low_quality(["uzak"]), dedupe_s=20)
         elif ev == "low_quality":
             self.speak(explain.say_low_quality(d["reasons"]), dedupe_s=15)
-        elif ev in ("probe_empty", "probe_known", "unconfirmed"):
+        elif ev in ("probe_empty", "probe_known", "unconfirmed", "photo_lost"):
             # Onceki uygulama surumu "Fotograf cekiliyor" yazisini ancak bu olayla kaldirir (ses YOK: speak cagrilmaz)
             self.emit({"type": "hv_event", "event": "too_far", "silent": True})
             if ev == "probe_known":  # ayni ekrana bakmayi surdururken 40 sn'de bir yinelenir: seyrek soyle

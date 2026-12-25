@@ -79,6 +79,8 @@ class CaptureEngine:
     # dinlerken arkada surekli deklansor sesi duyuyordu (gercek oturum 2026-12-25); baska yere bakip donunce
     # ipucu sifirlandigi icin yeni belge yine 1 sn'de yoklanir.
     PROBE_AGAIN_S = 40.0
+    FAR_HOLD_S = 12.0  # "cok uzak" denildikten sonra ayni uzakliktan yeniden foto istenmez (yaklasilirsa erken biter)
+    FAIL_BACKOFF_S = (3.0, 10.0, 20.0)  # telefon fotografi veremedikce (Bluetooth yavas) istekler seyrelir
 
     def __init__(self, cfg: Settings, on_request_photo: Callable[[str], bool], on_capture: Callable[[Capture], None],
                  on_event: Callable[[str, dict], None], new_id: Callable[[str], str], clock: Callable[[], float] = time.time,
@@ -109,6 +111,8 @@ class CaptureEngine:
             self.probe: tuple[str, float, str, float] | None = None  # yoklama fotografi bekleniyor: (id, son an, ipucu, baslangic)
             self._cue: tuple[str, Box, float, float] | None = None  # (tur, kutu, ilk gorulme, son gorulme)
             self._probe_next, self._probe_empty, self._probe_cid = float("-inf"), 0, None
+            self._photo_fails = 0  # art arda alinamayan fotograf sayisi
+            self._far: tuple[str, float] | None = None  # "cok uzak" anindaki (ipucu turu, kutu alani)
 
     # ------------------------------------------------------------ kare
     def on_frame(self, jpeg: bytes, img: np.ndarray, dets: list[Detection]) -> dict:
@@ -172,8 +176,9 @@ class CaptureEngine:
                 return {**out, "state": "stabilizing"}
             if now < self._hold_until:
                 # "Okunamadi, yaklasin" denildi ve hekim yaklasti (belge kadrajda belirgin buyudu): beklemeyi kes
-                if self._hold_area and self._area(det.box) >= 1.25 * self._hold_area:
-                    self._hold_until = float("-inf")
+                closer = self._far and self._far[0] == "det" and self._area(det.box) >= 1.25 * self._far[1]
+                if closer or (self._hold_area and self._area(det.box) >= 1.25 * self._hold_area):
+                    self._hold_until, self._far = float("-inf"), None
                 else:
                     return {**out, "state": "stabilizing"}
 
@@ -236,6 +241,9 @@ class CaptureEngine:
         since = now if self._cue is None or now - self._cue[3] > 0.6 else self._cue[2]  # kesintiden sonra sure bastan
         self._cue = (kind, box, since, now)
         out = {"state": "searching", "hint": kind, "hint_box": box}
+        if self._far and self._far[0] == kind and now < self._hold_until and self._area(box) >= 1.25 * self._far[1]:
+            self._hold_until = self._probe_next = float("-inf")  # "cok uzak" denilmisti, hekim yaklasti: hemen yokla
+            self._far = None
         if not self.can_photo() or self.busy() or now < max(self._hold_until, self._probe_next) or now - since < self.PROBE_AFTER_S:
             return out
         cid = self.new_id("probe")
@@ -248,10 +256,12 @@ class CaptureEngine:
     def _probe_result(self, data: bytes | None, img: np.ndarray | None, det: Detection | None) -> bool:
         _, _, kind, since = self.probe
         self.probe, now = None, self.clock()
-        if data is None:  # foto alinamadi: bu, belgenin olmadigini gostermez; kisa sure sonra yeniden dene
-            self._probe_next = now + 3.0
+        if data is None:  # foto alinamadi: bu, belgenin olmadigini gostermez; yeniden dene ama artan araliklarla
+            self._photo_fails += 1
+            self._probe_next = now + self.FAIL_BACKOFF_S[min(self._photo_fails, len(self.FAIL_BACKOFF_S)) - 1]
             self.on_event("probe_empty", {"hint": kind, "count": self._probe_empty, "failed": True})
             return True
+        self._photo_fails = 0
         if img is None or det is None or det.conf < self.PROBE_CONF:
             self._probe_miss(now, kind)
             return True
@@ -263,12 +273,14 @@ class CaptureEngine:
             return True
         cid, q = self.new_id(det.cls), assess(crop(img, det.box))
         self._recheck = hit if closer else None
+        small = det.cls == "ecg" and self._area(det.box) * img.shape[0] * img.shape[1] < self.MIN_ECG_PX
         if closer:
             self._upgrade.pop(hit, None)
-        else:
+        elif not small:  # cok kucukse "okunuyor" denmez: hemen ardindan "cok uzak" denecek
             self.on_event("detected", {"capture": cid, "cls": det.cls})
         self._since, self._req_at = since, since + self.PROBE_AFTER_S
-        self._finish(cid, Candidate(data, img, det, q, now), (data, img, det, q), note="yoklama_" + kind)
+        cue = (kind, self._area(self._cue[1])) if self._cue else None
+        self._finish(cid, Candidate(data, img, det, q, now), (data, img, det, q), note="yoklama_" + kind, cue=cue)
         if self.latched and self.latched[0] == cid:
             self._probe_empty, self._probe_next, self._probe_cid = 0, now + self.PROBE_AGAIN_S, cid
         else:  # fotografta bile cok kucuk ("yaklasin" denildi): bos yoklama gibi seyrekles
@@ -289,6 +301,7 @@ class CaptureEngine:
                 return self._probe_result(data, img, det)
             if not self.pending or self.pending[0] != cid:
                 return False
+            self._photo_fails = 0
             _, best, _ = self.pending
             cand = None
             if img is not None and det is not None:
@@ -384,7 +397,7 @@ class CaptureEngine:
             self._hold_until = self.clock() + seconds
             self._hold_area = self._area(self._last_box) if self._last_box and self.clock() - self._last_seen < 1.0 else None
 
-    def _finish(self, cid: str, best: Candidate, photo, note: str | None = None) -> None:
+    def _finish(self, cid: str, best: Candidate, photo, note: str | None = None, cue: tuple[str, float] | None = None) -> None:
         now = self.clock()
         if best.det.cls == "ecg":
             # Cok kucuk EKG (uzaktan): analiz bosa gider ve yaniltici sonuc verebilir; hemen "yaklasin" de
@@ -392,7 +405,19 @@ class CaptureEngine:
             if self._area(box) * src.shape[0] * src.shape[1] < self.MIN_ECG_PX:
                 self.best, self.low_since, self._recheck = None, None, None
                 self._since = self._req_at = None
-                self._hold_until, self.last_hint = now + 2.0, now
+                self.window.clear()
+                if photo is None and note in ("foto_alinamadi", "foto_zaman_asimi"):
+                    # Telefon fotografi veremedi (Bluetooth yavas) ve elde yalnizca kucuk video karesi var: bu
+                    # "uzak" demek DEGILDIR. Sessizce vazgec, artan araliklarla yeniden dene (her istek yayini durduruyor).
+                    self._photo_fails += 1
+                    self._hold_until = now + self.FAIL_BACKOFF_S[min(self._photo_fails, len(self.FAIL_BACKOFF_S)) - 1]
+                    self.on_event("photo_lost", {"capture": cid, "note": note, "count": self._photo_fails})
+                    return
+                # "Uzak" denildikten sonra ayni uzakliktan yeniden cekmek yalnizca yayini durdurur (gercek oturum
+                # 2026-12-25 16:58: 100 sn'de 6 foto, her biri 4-5 sn donma). Hekim yaklasirsa (belge / ekran
+                # kadrajda 1,25 kat buyurse) bekleme hemen biter.
+                self._hold_until, self.last_hint = now + self.FAR_HOLD_S, now
+                self._far = cue or ("det", self._area(best.det.box))
                 self.on_event("too_far", {"capture": cid, "cls": "ecg"})
                 return
         self._areas[cid] = self._area(best.det.box)

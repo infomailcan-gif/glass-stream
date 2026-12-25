@@ -640,11 +640,45 @@ def test_probe_photo_failure_retries_soon_and_tiny_ecg_says_come_closer():
     assert len(r.asked) == 2  # foto alinamadi: 3 sn sonra yeniden
     small = cv2.resize(page(1), (500, 360))  # 0,18 MP
     r.e.on_photo(r.asked[1][0], b"p", small, Detection("ecg", 0.9, (0, 0, 1, 1)))
-    assert not r.caps and "too_far" in r.events
-    r.look(washed_screen(), 5)
-    assert len(r.asked) == 2  # "yaklasin" dedikten sonra ust uste cekmez
+    assert not r.caps and "too_far" in r.events and "detected" not in r.events  # "okunuyor" deyip ardindan "uzak" demez
+    r.look(washed_screen(), 11)
+    assert len(r.asked) == 2  # "yaklasin" dedikten sonra ayni uzakliktan ust uste cekmez (her foto yayini 4-5 sn durduruyor)
     r.look(washed_screen(), 2)
     assert len(r.asked) == 3
+
+
+def test_coming_closer_after_too_far_probes_at_once_and_failed_photos_back_off():
+    r = ProbeRig()
+    r.look(washed_screen(), 1.5)
+    r.e.on_photo(r.asked[0][0], b"p", cv2.resize(page(1), (500, 360)), Detection("ecg", 0.9, (0, 0, 1, 1)))
+    assert "too_far" in r.events
+    near = np.full((1280, 720, 3), 45, np.uint8)
+    near[560:1160, 0:720] = (255, 236, 120)  # ayni ekran, kadrajda 1,5 kat buyuk: hekim yaklasti
+    r.look(near, 2)
+    assert len(r.asked) == 2  # 12 sn beklemeden yeniden yoklandi
+    # Telefon fotografi veremiyor (Bluetooth yavas): istekler 3, 10, 20 sn araliklarla seyrelir
+    f, times = ProbeRig(), []
+    for _ in range(4):
+        while len(f.asked) == len(times):
+            f.look(washed_screen(), 0.5)
+        times.append(f.t)
+        f.e.photo_failed(f.asked[-1][0])
+    gaps = [round(b - a) for a, b in zip(times[:-1], times[1:])]
+    assert gaps[0] <= 4 and 9 <= gaps[1] <= 11 and 19 <= gaps[2] <= 21, gaps
+
+
+def test_lost_photo_with_tiny_video_frame_is_not_announced_as_too_far():
+    """Fotograf alinamadi ve elde yalnizca kucuk video karesi var: "cok uzak" denmez, sessizce yeniden denenir."""
+    r = ProbeRig()
+    small = cv2.resize(page(1), (360, 640))
+    r.look(small, 1.0, [Detection("ecg", 0.9, (0.0, 0.3, 1.0, 0.7))])
+    assert r.e.pending and len(r.asked) == 1
+    r.e.photo_failed(r.e.pending[0])
+    assert not r.caps and "too_far" not in r.events and "photo_lost" in r.events
+    r.look(small, 2.5, [Detection("ecg", 0.9, (0.0, 0.3, 1.0, 0.7))])
+    assert len(r.asked) == 1  # hemen yeniden istemez
+    r.look(small, 2.0, [Detection("ecg", 0.9, (0.0, 0.3, 1.0, 0.7))])
+    assert len(r.asked) == 2
 
 
 def test_unreadable_probe_capture_can_be_retried_after_hold():
