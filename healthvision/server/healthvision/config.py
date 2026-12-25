@@ -39,6 +39,10 @@ class Settings(BaseModel):
     keep_awake: bool = True
     # Hizli sonuctan sonra gozlugun 12 MP fotografiyla ayrintili okuma (QRS / QT / aks / ST). Telefon yayini kisa sure durdurur.
     hires_detail: bool = True
+    # Aktarim suresini dosya boyutu belirler (Bluetooth ~25-40 KB/sn): low ~0,2-0,5 MB, medium ~0,5 MB, high 1-1,5 MB.
+    # Okuma bozulursa "medium" yapilir; uygulamayi yeniden derlemek gerekmez (istekle birlikte gonderilir).
+    hires_quality: str = Field("low", pattern="^(low|medium|high)$")
+    hires_resolution: str = Field("full", pattern="^(large|full)$")
 
     # Konusma modeli
     llm_enabled: bool = True

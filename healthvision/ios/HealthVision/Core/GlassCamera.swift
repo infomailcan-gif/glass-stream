@@ -306,7 +306,9 @@ final class GlassCamera {
   /// EKG'de bu mm basina 2-3 piksel eder ve QRS / QT / aks / ST olculemez. SDK'da yayin ile Photo ayni anda
   /// kamerayi kullanamaz (Meta): yayin durdurulur, fotograf cekilir, yayin yeniden baslatilir. Bluetooth'ta
   /// aktarim 10-50 sn surebilir; hizli sonuc (kalp hizi, ritim) bundan ONCE soylenmis olur.
-  func detailPhoto(timeout: Double = 50) async -> Data? {
+  /// quality: aktarim suresini dosya boyutu belirler (Bluetooth ~25-40 KB/sn). 12 MP "low" ~0,2-0,5 MB, "medium"
+  /// ~0,5 MB, "high" 1-1,5 MB (topluluk olcumleri). Sunucu istekle birlikte gonderir; yeniden derlemeden ayarlanir.
+  func detailPhoto(resolution: String = "full", quality: String = "low", timeout: Double = 40) async -> Data? {
     guard let camera, let stream, streamState == .streaming, photoWaiter == nil, detailWaiter == nil, detailProgress == nil else { return nil }
     let p = camera.photo
     if !photoWired {
@@ -332,27 +334,30 @@ final class GlassCamera {
     }
     detailProgress = 0
     stream.stop()
-    await wait(2.5) { self.streamState == .stopped }
-    try? await Task.sleep(nanoseconds: 750_000_000)  // gozluk kamerasi yayin durduktan sonra kisa sure mesgul kaliyor (Meta)
+    await wait(2.0) { self.streamState == .stopped }
+    try? await Task.sleep(nanoseconds: 500_000_000)  // gozluk kamerasi yayin durduktan sonra kisa sure mesgul kaliyor (Meta)
     p.start()
-    await wait(6) { self.photoState == .started }
+    await wait(5) { self.photoState == .started }
     var data: Data?
     if photoState == .started, running {
       data = await withCheckedContinuation { (c: CheckedContinuation<Data?, Never>) in
         detailWaiter = c
         detailGen += 1
         let g = detailGen
-        p.capturePhoto(resolution: .full, quality: .medium)
+        p.capturePhoto(resolution: PhotoResolution(rawValue: resolution) ?? .full, quality: PhotoQuality(rawValue: quality) ?? .low)
         Task { [weak self] in
           try? await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
           if self?.detailGen == g { self?.deliverDetail(nil) }
         }
       }
     }
-    p.stop()
-    await wait(3) { self.photoState == .stopped }
-    detailProgress = nil
-    if running, self.stream != nil { stream.start() }  // yayina don
+    // Fotograf geldi: yayina donus arka planda yapilir, veri HEMEN dondurulur (yukleme ve analiz 3-4 sn erken baslar)
+    Task { @MainActor in
+      p.stop()
+      await self.wait(3) { self.photoState == .stopped }
+      self.detailProgress = nil
+      if self.running, self.stream != nil { stream.start() }
+    }
     return data
   }
 

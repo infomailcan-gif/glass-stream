@@ -413,7 +413,8 @@ class Hub:
         did = self.archive.new_id("ecg")
         self._detail[did] = (rec["id"], now, rec.get("box"))
         self.trace.log("detail_request", capture=did, record=rec["id"])
-        self.emit({"type": "hv_capture_request", "id": did, "hires": True, "box": rec.get("box")})
+        self.emit({"type": "hv_capture_request", "id": did, "hires": True, "box": rec.get("box"),
+                   "quality": self.cfg.hires_quality, "resolution": self.cfg.hires_resolution})
         self.speak("Ayrıntı için yüksek çözünürlüklü fotoğraf alınıyor.", dedupe_s=5, tag="detail")
 
     def _detail_photo(self, did: str, data: bytes) -> bool:

@@ -128,7 +128,7 @@ class Pipeline:
         # bekleme sinirlidir: takilan / mesgul OCR sonucu 90 sn'ye kadar tutuyordu; sure dolarsa hiz varsayilir
         # ve bu hem kartta hem anonsta soylenir.
         # 12 MP fotografta yazi okunur (kagit hizi, kazanc, cihazin kendi olcumleri): daha uzun beklenir
-        t.join({"dat_photo": LIVE_OCR_WAIT_S, "video_frame": LIVE_OCR_WAIT_S, "dat_photo_hires": 8.0}.get(cap.source))
+        t.join({"dat_photo": LIVE_OCR_WAIT_S, "video_frame": LIVE_OCR_WAIT_S, "dat_photo_hires": 5.0}.get(cap.source))
         box.setdefault("lines", [])
         rec["timing"]["ocr_ms"] = box.get("ocr_ms")
         self.ar.put_file(cap.id, "corrected.jpg", dig["aligned"])

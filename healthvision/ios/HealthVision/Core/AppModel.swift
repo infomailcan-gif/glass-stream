@@ -201,7 +201,9 @@ final class AppModel {
       if let id = o["id"] as? String {
         let hires = o["hires"] as? Bool ?? false
         let box = (o["box"] as? [NSNumber])?.map { $0.doubleValue }
-        Task { if hires { await self.captureDetail(id, box: box) } else { await self.capture(id) } }
+        let quality = o["quality"] as? String ?? "low"
+        let resolution = o["resolution"] as? String ?? "full"
+        Task { if hires { await self.captureDetail(id, box: box, quality: quality, resolution: resolution) } else { await self.capture(id) } }
       }
     case "hv_event": handleEvent(o)
     case "hv_record":
@@ -284,11 +286,11 @@ final class AppModel {
 
   /// Ayrintili okuma icin gozlugun 12 MP fotografi. Sunucu hizli sonucu soyledikten sonra ister; yayin bu sirada
   /// kisa sure durur. box: belgenin 1080x1440 fotograftaki yeri (0-1); yalnizca o bolge (payli) gonderilir.
-  private func captureDetail(_ id: String, box: [Double]?) async {
+  private func captureDetail(_ id: String, box: [Double]?, quality: String, resolution: String) async {
     guard let api else { return }
     phase = "Ayrıntı için 12 MP fotoğraf çekiliyor"
     defer { if phase == "Ayrıntı için 12 MP fotoğraf çekiliyor" { phase = nil } }
-    if let raw = await glass.detailPhoto(), let jpeg = Self.prepareDetail(raw, box: box) {
+    if let raw = await glass.detailPhoto(resolution: resolution, quality: quality), let jpeg = Self.prepareDetail(raw, box: box) {
       lastPhoto = UIImage(data: jpeg)
       if (try? await api.data(api.request("/capture/\(id)/photo", "POST", body: jpeg, type: "image/jpeg"))) != nil { return }
     }
