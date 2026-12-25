@@ -287,12 +287,30 @@ class CaptureEngine:
                 cand = (data, img, det, assess(crop(img, det.box)))
                 if self._photo is None or cand[3].score > self._photo[3].score:
                     self._photo = cand
+            if cand is None and img is not None and best.det.cls != "ecg":
+                # Tahlil / belge: algilayici monitordeki tabloyu net fotografta KUTULAYAMIYOR (kagit raporlarla egitildi)
+                # ama yayinda gormustu. Eskiden ikinci foto cekilip 504x896 bulanik video karesine dusuluyordu
+                # (gercek oturum 2026-12-25: "Tahlil algilandi" -> 9,5 sn sonra "okunamadi"). Net fotografin TAMAMI
+                # okunur; tahlil mi degil mi, kararini okunan satirlar verir. Ikinci foto beklenmez (4-5 sn kazanc).
+                whole = Detection(best.det.cls, best.det.conf, (0.0, 0.0, 1.0, 1.0))
+                self._photo = (data, img, whole, assess(img))
+                self._settle(cid, best, "foto_kutusuz")
+                return True
             if cand is None and self._photo_tries < 1:
                 # Fotografta belge yok (bas oynadi): video karesine dusmeden once bir kez daha cek
                 self._photo_tries += 1
                 if self.request_photo(cid):
                     self.pending = (cid, best, self.clock() + self.cfg.photo_timeout_s)
                     return True
+            if cand is None and self._photo is None and img is not None:
+                # EKG yayinda goruldu ama iki net fotografta da yok: yayin algilamasi yanlis alarmdi. Bulanik
+                # video karesini analiz edip "cok uzak / okunamadi" demek yerine sessizce vazgecilir.
+                self._photo_tries, self.pending = 0, None
+                self.best, self.low_since, self._since, self._req_at = None, None, None, None
+                self.window.clear()
+                self._hold_until = self.clock() + 3.0
+                self.on_event("unconfirmed", {"capture": cid, "cls": best.det.cls})
+                return True
             low = self._photo is not None and self._photo[3].score < self.cfg.min_quality
             self._settle(cid, best, "foto_dusuk_kalite" if low else None if self._photo else "foto_yetersiz")
             return True

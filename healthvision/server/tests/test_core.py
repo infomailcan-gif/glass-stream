@@ -350,6 +350,8 @@ def test_photo_timeout_falls_back_to_video_frame():
     r.show(page(1), 1.0)
     assert not r.caps and r.e.pending
     r.show(page(1), 7)
+    assert not r.caps  # gercek gozlukte foto 5 sn'yi buluyor: 6 sn'de vazgecilmez
+    r.show(page(1), 4)
     assert len(r.caps) == 1 and r.caps[0].source == "video_frame" and r.caps[0].meta["note"] == "foto_zaman_asimi"
 
 
@@ -626,6 +628,29 @@ def test_hold_delays_recapture_after_failed_read():
     assert len(r.caps) == 1  # bekleme suresinde yeniden cekmez
     r.show(page(1), 3, cls="ecg")
     assert len(r.caps) == 2
+
+
+def test_lab_on_monitor_uses_the_whole_sharp_photo():
+    """Monitordeki tahlil net fotografta kutulanamiyor: bulanik video karesine dusmek yerine fotografin tamami okunur."""
+    r, big = ProbeRig(), cv2.resize(page(1), None, fx=2, fy=2)
+    r.look(page(1), 1.0, [Detection("lab", 0.9, (0.0, 0.0, 1.0, 1.0))])
+    assert r.e.pending and len(r.asked) == 1
+    assert r.e.on_photo(r.asked[0][0], b"photo", big, None)  # fotografta algilayici kutu bulamadi
+    c = r.caps[0]
+    assert len(r.asked) == 1 and c.source == "dat_photo" and c.data == b"photo" and c.cls == "lab" and c.box == (0.0, 0.0, 1.0, 1.0) and c.meta["note"] == "foto_kutusuz"
+
+
+def test_ecg_seen_in_stream_but_not_in_two_photos_is_dropped_silently():
+    r, room = ProbeRig(), np.full((1440, 1080, 3), 90, np.uint8)
+    r.look(page(1), 1.0, [Detection("ecg", 0.9, (0.0, 0.0, 1.0, 1.0))])
+    cid = r.asked[0][0]
+    assert r.e.on_photo(cid, b"p1", room, None) and len(r.asked) == 2 and not r.caps  # bir kez daha cek
+    assert r.e.on_photo(cid, b"p2", room, None)
+    assert not r.caps and r.e.pending is None and "unconfirmed" in r.events and "too_far" not in r.events
+    r.look(page(1), 2.0, [Detection("ecg", 0.9, (0.0, 0.0, 1.0, 1.0))])
+    assert len(r.asked) == 2  # kisa sure yeniden denemez
+    r.look(page(1), 2.0, [Detection("ecg", 0.9, (0.0, 0.0, 1.0, 1.0))])
+    assert len(r.asked) == 3
 
 
 def test_coming_closer_ends_the_hold_early():

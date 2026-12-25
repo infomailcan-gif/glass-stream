@@ -29,7 +29,7 @@ class Settings(BaseModel):
     stable_hits: int = 3  # son `stable_window` karede en az bu kadar ayni belge
     stable_window: int = 5
     min_quality: float = 0.45
-    photo_timeout_s: float = 6.0
+    photo_timeout_s: float = 10.0  # gercek gozlukte foto 3,1-5,3 sn suruyor (2026-12-25 oturumu); 6 sn sinirdaydi
     low_quality_hint_s: float = 4.0
     # EKG'de hiz yazisi okunamazsa (monitorden okuma) 25 mm/sn varsay ve bunu bildir. Kapaliyken olcum uretilmez.
     assume_standard_calibration: bool = True

@@ -433,7 +433,7 @@ class Hub:
             self.speak(explain.say_low_quality(["uzak"]), dedupe_s=8)
         elif ev == "low_quality":
             self.speak(explain.say_low_quality(d["reasons"]), dedupe_s=15)
-        elif ev in ("probe_empty", "probe_known"):
+        elif ev in ("probe_empty", "probe_known", "unconfirmed"):
             # Onceki uygulama surumu "Fotograf cekiliyor" yazisini ancak bu olayla kaldirir (ses YOK: speak cagrilmaz)
             self.emit({"type": "hv_event", "event": "too_far", "silent": True})
             if ev == "probe_empty" and d.get("hint") == "glare" and d.get("count", 0) >= 2 and not d.get("failed"):
