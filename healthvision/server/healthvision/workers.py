@@ -117,6 +117,8 @@ class OcrService:
 
         img = decode(data)
         page, words, rot = self._upright(crop(img, box, pad=0.03) if box is not None else img)
+        # Kucuk yaziyi buyutup yeniden okumak denendi ve ISE YARAMADI (720x1280: bulunan %69,3 -> %67,0,
+        # deger dogrulugu %98,1 -> %96,6, sure 2,8 -> 4,0 sn; 2026-12-25). EKG'deki buyutme burada uygulanmaz.
         wide = [w for w in words if w.box[2] - w.box[0] > 3 * w.h]
         slope = float(np.median([w.slope for w in wide])) if wide else 0.0
         quad = self._safe_quad(page, words)

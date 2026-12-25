@@ -76,6 +76,8 @@ Referans: aynı kaydın özgün dijital sinyali. 70 fotoğraf.
 
 **Bilinen sapma:** kalın ve bulanık çizgide QRS olduğundan geniş ölçülüyor. "Geniş QRS" bulgusu fotoğrafta yanlış pozitif verebilir.
 
+**2026-12-25, hızlandırılmış sayısallaştırıcı** (geometri GPU'da, boş karolar atlanıyor), aynı test kümesinden 40 fotoğraf (`eval_ecg_e2e.py --n 40 --fresh`): kâğıt hızı %100 doğru / 0 yanlış; kalp hızı ±5 %100 / %100; PR ±20 %93 / %92; QRS ±15 %68 (yanlılık +11,5 ms) / %95; QT ±30 %88 / %89. Sayısallaştırma + ölçüm 3,0 / 2,7 sn (önce ~6 sn). Yukarıdaki tabloyla aynı düzeyde.
+
 ## 4b. Gözlük çözünürlüğünde EKG (2026-12-25)
 
 Gerçek gözlük oturumunda (2026-12-24) her çekim "EKG çizgisi bulunamadı" ya da "kâğıt hızı okunamadı" ile bitti. Neden: gözlük fotoğrafı 1080×1440; EKG kadrajı doldursa bile ~4 piksel/mm düşüyor, sayısallaştırıcı ~9 piksel/mm altında çizgiyi bulamıyor ve monitörde hız yazısı yok.
@@ -153,6 +155,8 @@ Bu veri setinde nadir ritimler bilerek fazla örneklendi; gerçek hayattaki pozi
 | **Sessiz hata** (yanlış ve uyarısız) | **0** | **0** | **0** |
 
 Sıfır gözlenmesi sıfır olasılık demek değildir; fotoğrafta %95 güvenle üst sınır yaklaşık %0,35'tir. "Doğrulanmalı" oranının yüksek olması bilinçli bir tercihtir.
+
+**2026-12-25.** Fotoğraf sütunu yeniden ölçüldü (60 rapor): bulundu %95,3, sayı doğru %99,2, sessiz hata 0; değişmedi. Monitörden okuma için küçük yazıyı büyütüp yeniden okumak denendi ve **işe yaramadı** (720×1280, 20 rapor: bulundu %69,3 → %67,0, sayı doğru %98,1 → %96,6, süre 2,8 → 4,0 sn); eklenmedi. **Gerçek monitörden tahlil okuma ölçülmedi:** 2026-12-24'teki tek gerçek deneme (ekrandaki tahlil, DAT fotoğrafı) bulanıktı ve hiçbir değer okunamadı. Monitörde tablo kadrajı doldurmalı (ekranı büyütün); okunamayınca artık bir kez söylenip sessizce yeniden çekiliyor.
 
 ## 7. Testlerin yakaladığı ve düzeltilen hatalar
 
