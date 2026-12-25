@@ -34,6 +34,9 @@ class Settings(BaseModel):
     # EKG'de hiz yazisi okunamazsa (monitorden okuma) 25 mm/sn varsay ve bunu bildir. Kapaliyken olcum uretilmez.
     assume_standard_calibration: bool = True
     read_retries: int = 2  # okunamayan belge icin sessiz yeniden cekim sayisi
+    # Sunucu calisirken bilgisayar "bosta" diye uyumasin (ekran kapanabilir). Hekim bilgisayarin basinda degilken
+    # Windows varsayilan olarak dakikalar icinde uykuya gecer ve telefon sunucuya ulasamaz.
+    keep_awake: bool = True
 
     # Konusma modeli
     llm_enabled: bool = True

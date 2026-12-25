@@ -18,6 +18,8 @@ Servislerin durumu yazılır ve panel açılır (`http://127.0.0.1:8101`). Kapat
 | `-NoLlm` | Dil modelini açmaz; asistan hazır açıklamalarla yanıt verir |
 | `-NoBrowser` | Paneli tarayıcıda açmaz |
 
+**Bilgisayarın başında olmayacaksanız:** sunucu çalıştığı sürece bilgisayarın boşta kalıp uykuya geçmesini kendisi engeller (ekran kapanabilir; `data\settings.json` içinde `"keep_awake": false` ile kapatılır). Bunu aşan iki şey vardır: **dizüstünün kapağını kapatmayın ve prizde tutun.** Telefon bilgisayara aynı Wi-Fi ağından ulaşır; farklı ağdaysanız iki cihazda da Tailscale açık ve giriş yapılmış olmalıdır.
+
 ## 2. Gözlüksüz veya yeni uygulama kurmadan deneme
 
 - **Dosyadan:** panelde *Dosyadan analiz → Görüntü seç*.

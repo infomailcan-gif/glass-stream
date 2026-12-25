@@ -70,6 +70,21 @@ def _kill_on_close_job() -> int | None:
     return job if k.SetInformationJobObject(ctypes.c_void_p(job), 9, ctypes.byref(x), ctypes.sizeof(x)) else None
 
 
+def hold_awake(continuous: bool) -> bool:
+    """Bilgisayar bosta kaldi diye uyumasin (ekran kapanabilir). True: Windows istegi kabul etti.
+
+    Istek bu is parcacigina baglidir ve surec kapaninca kendiliginden kalkar; sistem ayari DEGISMEZ.
+    Dizustu kapagini kapatmak ya da pilin bitmesi bunu asar.
+    """
+    try:
+        import ctypes
+
+        es_continuous, es_system_required = 0x80000000, 0x00000001
+        return bool(ctypes.windll.kernel32.SetThreadExecutionState((es_continuous if continuous else 0) | es_system_required))
+    except (AttributeError, OSError):
+        return False  # Windows degil
+
+
 class LlmServer:
     """llama.cpp (Vulkan) alt sureci. Yalnizca 127.0.0.1'i dinler, rastgele anahtar ister."""
 
@@ -189,6 +204,7 @@ class Hub:
         self.last_jpeg: bytes | None = None
         self.preview: tuple[int, bytes] | None = None  # panel onizlemesi: (sira, JPEG); algilamayi BEKLEMEZ
         self.viewers = 0  # acik MJPEG onizleme baglantisi
+        self.awake = False  # bilgisayari uyanik tutma istegi kabul edildi mi (hold_awake)
         self.trace, self._live_sum = Trace(DATA / "logs"), LiveSummary()
         self.clients: dict[str, dict] = {}  # telefonun bildirdigi durum (ses yolu, yayin boyutu); kara kutu icin
         self._photo_asked: dict[str, float] = {}
@@ -241,8 +257,12 @@ class Hub:
         Tarama kapaliyken de calisir: acilde ilk bakista soguk baslangic (~12 sn) odenmemeli.
         """
         n = 0
+        self.awake = self.cfg.keep_awake and hold_awake(True)  # bu is parcacigi sunucu boyunca yasar
+        self.trace.log("server_start", version=__version__, keep_awake=self.awake, llm=self.cfg.llm_enabled)
         while not self._stop.wait(5):
             n += 1
+            if self.awake:
+                hold_awake(False)  # bosta kalma sayacini da sifirla (surekli istegi yok sayan guc planlarina karsi)
             self._warm_once(warm=n % 3 == 0)
 
     def stop(self) -> None:
@@ -499,7 +519,7 @@ class Hub:
             "conversation": {"ready": self.llm.health()["warm"], **self.llm.health(), "first_ms": self.conv.last_first_ms, "blocked_sentences": self.conv.blocked},
             "medical_archive": {"ready": True, "records": self.archive.stats()},
             "model_management": {"ready": True, "models": {m["name"]: m["ready"] for m in modelstore.status()}},
-            "mobile_api": {"ready": True, "clients": sum(not m["panel"] for m in self.mobiles.values())},
+            "mobile_api": {"ready": True, "clients": sum(not m["panel"] for m in self.mobiles.values()), "keep_awake": self.awake},
         }
 
     def state(self) -> dict:
