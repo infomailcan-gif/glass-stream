@@ -189,8 +189,11 @@ def test_low_resolution_gives_only_rate_and_regularity():
     assert m["pr_ms"] is None and m["qrs_ms"] is None and m["qt_ms"] is None and m["axis_deg"] is None
     assert r["reliability"] == "low" and all(f["key"] in ("TACHY", "BRADY", "IRREG") for f in r["findings"])
     said = explain.say_result({"kind": "ecg", "ecg": r}, "detailed")
-    assert "yaklaşık 72" in said and "QRS" in said and " ms" not in said and "milisaniye" not in said  # QRS suresi okunmaz
-    assert len(said) < 80  # kirmizi alan: anons kisa (eskiden ~120 harf, 8 sn)
+    assert "yaklaşık 72, normal aralıkta. Ritim düzenli." in said and " ms" not in said and "milisaniye" not in said  # QRS suresi okunmaz
+    assert len(said) < 80 and "yaklaşın" not in said  # kirmizi alan: anons kisa, olculemeyen sey icin "yaklasin" denmez
+    fast = analyze(_digital(synth_ecg(130).astype(np.float32)), ["25 mm/sn 10 mm/mV"], native_px_mm=3.8)
+    slow = analyze(_digital(synth_ecg(45).astype(np.float32)), ["25 mm/sn 10 mm/mV"], native_px_mm=3.8)
+    assert "taşikardi" in explain.say_result({"kind": "ecg", "ecg": fast}, "detailed") and "bradikardi" in explain.say_result({"kind": "ecg", "ecg": slow}, "detailed")
     # Kagit hizi okunamayip 25 varsayildiysa bu anonsta da soylenir: 50 mm/sn kayitta soylenen hiz gercegin yarisidir
     a = analyze(_digital(x), ["Hasta"], assume=True, native_px_mm=3.8)
     assert "varsayıldı" in explain.say_result({"kind": "ecg", "ecg": a}, "detailed")
@@ -208,10 +211,11 @@ def test_coarse_qrs_class_is_conservative_at_low_resolution():
     x = synth_ecg(72).astype(np.float32)
     r = analyze(_digital(x), ["25 mm/sn 10 mm/mV"], native_px_mm=3.8)
     assert r["measures"]["qrs_ms"] is None  # milisaniye degeri kayda da girmez
-    for cls, word in (("narrow", "dar görünüyor"), ("wide", "geniş görünüyor"), ("borderline", "sınırda")):
+    for cls, word in (("narrow", "dar görünüyor"), ("wide", "geniş görünüyor")):
         said = explain.say_result({"kind": "ecg", "ecg": {**r, "qrs_estimate": {"class": cls}}}, "detailed")
         assert word in said and "yaklaşık 72" in said
-    assert "QRS için yaklaşın" in explain.say_result({"kind": "ecg", "ecg": {**r, "qrs_estimate": None}}, "detailed")
+    for est in ({"class": "borderline"}, None):  # secilemeyen / sinirda QRS hic soylenmez
+        assert "QRS" not in explain.say_result({"kind": "ecg", "ecg": {**r, "qrs_estimate": est}}, "detailed")
 
 
 def test_grid_scale_is_recovered_from_the_page_itself():

@@ -162,7 +162,17 @@ _NUM = {1: "bir", 2: "iki", 3: "üç", 4: "dört", 5: "beş", 6: "altı", 7: "ye
 
 
 def say_detected(cls: str) -> str:
-    return {"ecg": "EKG algılandı.", "lab": "Tahlil algılandı."}.get(cls, "Belge algılandı.")  # kisa: sonuc anonsunu geciktirmesin
+    return {"ecg": "EKG okunuyor.", "lab": "Tahlil okunuyor."}.get(cls, "Belge okunuyor.")  # kisa: sonuc anonsunu geciktirmesin
+
+
+def say_known(kind: str) -> str:
+    """Ayni belge yeniden cekildi: yeni kayit acilmaz, hekim neden sonuc gelmedigini bilsin."""
+    return {"ecg": "Bu EKG'ye daha önce bakıldı.", "lab": "Bu tahlile daha önce bakıldı."}.get(kind, "Bu belgeye daha önce bakıldı.")
+
+
+def say_retry(kind: str) -> str:
+    """Ilk okunamayista hekimden bir sey istenmez (kirmizi alanda dusunecek vakit yok): sistem kendisi yeniden ceker."""
+    return {"ecg": "EKG net çıkmadı, yeniden çekiyorum.", "lab": "Tahlil net çıkmadı, yeniden çekiyorum."}.get(kind, "Belge net çıkmadı, yeniden çekiyorum.")
 
 
 def _spoken(name: str) -> str:
@@ -186,9 +196,11 @@ def say_result(rec: dict, detail: str = "short") -> str:
             # genis olculuyor, yanlilik duzeltilse bile %19'u 25 ms'den fazla sapiyor (eval_qrs_lowres.py). Yalnizca kaba
             # sinif soylenir (ecg.pipeline.coarse_qrs). Anons kisa tutulur (kirmizi alanda 8 saniyelik cumle dinlenmiyor) ama
             # kagit hizi varsayimi ATILMAZ: kayit 50 mm/sn ise soylenen hiz gercegin yarisidir, hekim bunu duymali.
-            q = {"narrow": ", QRS dar görünüyor.", "wide": ", QRS geniş görünüyor.", "borderline": ". QRS genişliği sınırda, yaklaşın."}.get(
-                (e.get("qrs_estimate") or {}).get("class"), ". QRS için yaklaşın.")
-            return f"Kalp hızı yaklaşık {m['hr']:.0f}, ritim {reg}{q}{assumed}"
+            # "QRS icin yaklasin" her anonsta yineleniyordu ve hekimi oyaliyordu (2026-12-25): olculemeyen sey SOYLENMEZ,
+            # olculebilen her sey soylenir: hiz sinifi, ritim duzeni, secilebildiyse QRS dar / genis.
+            rate = "bradikardi" if m["hr"] < 60 else "taşikardi" if m["hr"] > 100 else "normal aralıkta"
+            q = {"narrow": " QRS dar görünüyor.", "wide": " QRS geniş görünüyor."}.get((e.get("qrs_estimate") or {}).get("class"), "")
+            return f"Kalp hızı yaklaşık {m['hr']:.0f}, {rate}. Ritim {reg}.{q}{assumed}"
         if detail != "detailed":
             return ("EKG okundu. " + (f"Doğrulanması gereken {_NUM.get(n, n)} bulgu mevcut." if n else "Eşiği geçen bulgu yok; bu, EKG'nin normal olduğu anlamına gelmez.")
                     + assumed + " Ayrıntıları uygulamada inceleyebilirsiniz.")

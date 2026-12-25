@@ -211,6 +211,7 @@ class Hub:
         self._photo_asked: dict[str, float] = {}
         self._said: dict[str, float] = {}
         self._quiet_until = 0.0  # sonuc anonsu bitene kadar fotograf istenmez
+        self._known_said: dict[str, float] = {}  # kayit -> "daha once bakildi" / sonuc anonsunun son zamani
         self._fail: tuple[str, int, float, str] | None = None  # son okunamayan canli kayit: (id, art arda sayi, zaman, tur)
         self._stop = threading.Event()
 
@@ -434,6 +435,8 @@ class Hub:
         if ev == "detected":
             if not (self._fail and time.time() - self._fail[2] < 45):  # sessiz yeniden denemede tekrar anons etme
                 self.speak(explain.say_detected(d["cls"]), dedupe_s=4)
+        elif ev == "duplicate":
+            self._say_known(d.get("record"))
         elif ev == "too_far":
             self.speak(explain.say_low_quality(["uzak"]), dedupe_s=8)
         elif ev == "low_quality":
@@ -441,13 +444,25 @@ class Hub:
         elif ev in ("probe_empty", "probe_known", "unconfirmed"):
             # Onceki uygulama surumu "Fotograf cekiliyor" yazisini ancak bu olayla kaldirir (ses YOK: speak cagrilmaz)
             self.emit({"type": "hv_event", "event": "too_far", "silent": True})
+            if ev == "probe_known":  # ayni ekrana bakmayi surdururken 40 sn'de bir yinelenir: seyrek soyle
+                self._say_known(d.get("record"), again_s=180)
             if ev == "probe_empty" and d.get("hint") == "glare" and d.get("count", 0) >= 2 and not d.get("failed"):
                 # Ekran yayinda da fotografta da patlak: hekim neden okunmadigini bilsin
                 self.speak(explain.say_low_quality(["ekran_parlak"]), dedupe_s=90)
 
+    def _say_known(self, rid: str | None, again_s: float = 30.0) -> None:
+        """"Bu EKG'ye daha once bakildi": ayni kayit icin `again_s` icinde (ve sonucu yeni okunduysa) yinelenmez."""
+        now = time.time()
+        if not rid or now - self._known_said.get(rid, 0) < again_s:
+            return
+        self._known_said = {k: t for k, t in self._known_said.items() if now - t < 900}
+        self._known_said[rid] = now
+        self.speak(explain.say_known(rid.split("-")[0]), dedupe_s=8, tag="known")
+
     def _on_pipeline(self, ev: str, d: dict) -> None:
         if ev == "record":
             rec = d["record"]
+            self._known_said[rec["id"]] = time.time()  # sonucu az once okundu: hemen ardindan "daha once bakildi" denmez
             e = rec.get("ecg") or {}
             self.trace.log("record", id=rec["id"], kind=rec["kind"], status=rec["status"], source=rec.get("source"), note=rec.get("note"), ms=rec.get("analysis_ms"),
                            timing=rec.get("timing"), size=f"{rec.get('width')}x{rec.get('height')}", limited=e.get("limited"), issues=e.get("issues"),
@@ -464,6 +479,8 @@ class Hub:
         else:
             self.trace.log("pipeline", event=ev, **{k: v for k, v in d.items() if k in ("capture", "cls", "detail", "record")})
             self.emit({"type": "hv_event", "event": ev, **d})
+            if ev == "duplicate":  # "okunuyor" denildi, analiz ayni belge oldugunu buldu: sessiz kalma
+                self._say_known(d.get("record"), again_s=0)
             if ev == "error":
                 self.speak("Belge analiz edilemedi. Orijinal fotoğraf saklandı.")
 
@@ -505,7 +522,10 @@ class Hub:
         # Hekim yaklasirsa (belge kadrajda 1,25 kat buyurse) bekleme erken biter (CaptureEngine.hold).
         self.engine.hold((1.0, 5.0, 10.0)[min(streak, 2)])
         self.emit({"type": "hv_record", "record": rec, "retry": True})
-        self.speak(explain.say_result(rec, self.cfg.speech_detail), dedupe_s=30, tag=f"result:{rec['kind']}:{rec['status']}")
+        if streak < 2:  # ilk iki okunamayista hekimden bir sey istenmez; sistem kendisi yeniden ceker
+            self.speak(explain.say_retry(rec["kind"]), dedupe_s=30, tag=f"retry:{rec['kind']}")
+        else:
+            self.speak(explain.say_result(rec, self.cfg.speech_detail), dedupe_s=30, tag=f"result:{rec['kind']}:{rec['status']}")
         return True
 
     # ------------------------------------------------------------ durum
