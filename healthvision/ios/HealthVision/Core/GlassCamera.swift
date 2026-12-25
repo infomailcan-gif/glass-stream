@@ -35,16 +35,26 @@ final class GlassCamera {
   @ObservationIgnored private var userStopped = true
   @ObservationIgnored private var restarts = 0
   @ObservationIgnored private var photoGen = 0
-  @ObservationIgnored private var photoWired = false
-  @ObservationIgnored private var photoState: PhotoState = .stopped
-  @ObservationIgnored private var hiResFailed = false
+  @ObservationIgnored let stats = FrameStats()
 
-  /// Deneysel yuksek cozunurluklu fotograf (Ayarlar > Gozluk)
-  var hiRes = UserDefaults.standard.bool(forKey: "hiResPhoto") {
-    didSet {
-      UserDefaults.standard.set(hiRes, forKey: "hiResPhoto")
-      hiResFailed = false
+  /// Gozluk yayini (Ayarlar > Gozluk). Yayin Bluetooth uzerinden gelir ve bandi dardir: cozunurluk ile kare
+  /// hizi ayni anda yukselmez; bant yetmeyince gozluk cozunurlugu kendisi bir basamak dusurur (720 -> 504).
+  /// Meta belgesi: daha dusuk kare hizi istemek ayni bantta daha az sikistirilmis (daha net) kare verir.
+  enum StreamMode: String, CaseIterable, Identifiable {
+    case sharp, smooth, detail
+    var id: String { rawValue }
+    var title: String {
+      switch self {
+      case .sharp: return "Dengeli · 720p · 15 kare/sn"
+      case .smooth: return "Akıcı · 504p · 24 kare/sn"
+      case .detail: return "Net · 720p · 7 kare/sn"
+      }
     }
+    var resolution: StreamingResolution { self == .smooth ? .medium : .high }
+    var frameRate: UInt { self == .smooth ? 24 : self == .detail ? 7 : 15 }
+  }
+  var streamMode = StreamMode(rawValue: UserDefaults.standard.string(forKey: "streamMode") ?? "") ?? .sharp {
+    didSet { UserDefaults.standard.set(streamMode.rawValue, forKey: "streamMode") }
   }
 
   init(wearables: any WearablesInterface) {
@@ -147,9 +157,6 @@ final class GlassCamera {
     camera?.stop()
     camera = nil
     stream = nil
-    photoWired = false
-    photoState = .stopped
-    hiResFailed = false
     deliver(nil)
     session?.stop()
     running = false
@@ -198,8 +205,9 @@ final class GlassCamera {
     await beforeStream?()
     guard running, camera == nil else { return }
     do {
-      // Belge okumak icin en yuksek cozunurluk; kare hizi 15 yeter ve Bluetooth bandini rahatlatir
-      guard let cam = try session.addCamera(config: StreamConfiguration(videoCodec: .raw, resolution: .high, frameRate: 15)) else {
+      // Varsayilan: en yuksek cozunurluk, 15 kare/sn (gozlugun kendiliginden inebilecegi en dusuk hiz; bandi rahatlatir)
+      let mode = streamMode
+      guard let cam = try session.addCamera(config: StreamConfiguration(videoCodec: .raw, resolution: mode.resolution, frameRate: mode.frameRate)) else {
         onError?("Kamera oluşturulamadı. Tekrar deneyin.")
         stop()
         return
@@ -226,10 +234,12 @@ final class GlassCamera {
         }
       }.store(in: streamBag)
       let sink = onFrame
-      let previewLimit = RateLimit(12)
+      let stats = self.stats
+      let previewLimit = RateLimit(30)  // onizleme gelen her kareyi gosterir (eskiden 12 ile sinirliydi: takilma hissi)
       st.videoFramePublisher.listen { [weak self] f in
         guard let img = f.makeUIImage(), let jpeg = img.jpegData(compressionQuality: 0.6) else { return }
         sink?(jpeg)
+        stats.add(Int(img.size.width * img.scale), Int(img.size.height * img.scale))
         if previewLimit.allow() { Task { @MainActor in self?.preview = img } }
       }.store(in: streamBag)
       streamState = .starting
@@ -242,52 +252,17 @@ final class GlassCamera {
 
   // MARK: - Fotograf
 
-  /// Resmi DAT fotografi. Akis acik kalir; SDK bu sirada kare hizini gecici olarak dusurur.
+  /// Resmi DAT fotografi (1080x1440). Akis acik kalir; gozluk bu sirada yayini kisa sure duraklatir.
+  /// SDK'nin ayri fotograf yolu (Camera.photo, 3024x4032'ye kadar) yayin acikken KULLANILAMAZ ("Stream and
+  /// Photo cannot use the camera at the same time", Meta) ve aktarimi dakikalar surer: o yol kaldirildi.
   func photo(timeout: Double = 5) async -> Data? {
     guard let stream, streamState == .streaming, photoWaiter == nil else { return nil }
-    if hiRes, !hiResFailed, let cam = camera {
-      if let d = await hiResPhoto(cam) { return d }
-      hiResFailed = true  // bu oturumda yeniden deneme; akis fotografina don
-      guard streamState == .streaming, photoWaiter == nil else { return nil }
-    }
     return await withCheckedContinuation { (c: CheckedContinuation<Data?, Never>) in
       photoWaiter = c
       guard stream.capturePhoto(format: .jpeg) else {
         deliver(nil)
         return
       }
-      expire(after: timeout)
-    }
-  }
-
-  /// DENEYSEL: SDK'nin ayri fotograf yolu (Camera.photo) akis fotografindan (1080x1440) buyuk goruntu
-  /// verebilir. Imzalar SDK 1.0.1 arayuzunden alindi, gercek gozlukte DENENMEDI; sonuc gelmezse
-  /// oturum boyunca kapatilir.
-  private func hiResPhoto(_ cam: MWDATCamera.Camera, timeout: Double = 6) async -> Data? {
-    let p = cam.photo
-    if !photoWired {
-      photoWired = true
-      p.photoDataPublisher.listen { [weak self] d in
-        let data = d.imageData
-        Task { @MainActor in self?.deliver(data) }
-      }.store(in: streamBag)
-      p.errorPublisher.listen { [weak self] _ in
-        Task { @MainActor in self?.deliver(nil) }
-      }.store(in: streamBag)
-      p.statePublisher.listen { [weak self] s in
-        Task { @MainActor in self?.photoState = s }
-      }.store(in: streamBag)
-      p.start()
-    }
-    var waited = 0
-    while photoState != .started, waited < 20 {
-      try? await Task.sleep(nanoseconds: 100_000_000)
-      waited += 1
-    }
-    guard photoState == .started, photoWaiter == nil else { return nil }
-    return await withCheckedContinuation { (c: CheckedContinuation<Data?, Never>) in
-      photoWaiter = c
-      p.capturePhoto(resolution: .large, quality: .high)
       expire(after: timeout)
     }
   }

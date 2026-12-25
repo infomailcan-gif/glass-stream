@@ -27,6 +27,9 @@ final class AppModel {
   var live = LiveState()
   var sentFPS = 0
   var networkMs: Double = 0
+  var streamFPS = 0  // gozlukten GELEN kare/sn ve gercek boyut (bant yetmeyince gozluk cozunurlugu dusurur)
+  var streamW = 0
+  var streamH = 0
   var scanning = false
   var scanStarted: Date?
   var lastPhoto: UIImage?
@@ -63,13 +66,35 @@ final class AppModel {
     speaker.onSpeaking = { [weak self] on in self?.speakingChanged(on) }
     use(Keychain.load())
     Task { [weak self] in
+      var tick = 0
       while !Task.isCancelled {
         try? await Task.sleep(nanoseconds: 1_000_000_000)
         guard let self else { return }
         self.sentFPS = self.frames?.takeSent() ?? 0
         self.networkMs = self.frames?.rttMs ?? 0
+        let s = self.glass.stats.take()
+        self.streamFPS = s.fps
+        if s.fps > 0 {
+          self.streamW = s.w
+          self.streamH = s.h
+        }
+        tick += 1
+        if self.scanning, tick % 5 == 0 { self.reportStatus() }
       }
     }
+  }
+
+  static let build = "\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?") (\(Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?"))"
+
+  /// Sunucunun kara kutusuna telefonun durumu: ses gercekten gozluge gidiyor mu, yayin hangi boyutta geliyor.
+  /// Sahada "ses gelmedi / goruntu bozuktu" denildiginde neden buradan okunur. Saglik verisi icermez.
+  private func reportStatus() {
+    var o: [String: Any] = [
+      "type": "status", "app": AppModel.build, "audio_out": audio.outputName, "audio_private": audio.isPrivate, "can_speak": speaker.canSpeak,
+      "speech_on": speaker.enabled, "stream_w": streamW, "stream_h": streamH, "stream_fps": streamFPS, "sent_fps": sentFPS, "rtt_ms": Int(networkMs),
+    ]
+    if let b = glass.battery { o["battery"] = b }
+    events?.send(o)
   }
 
   // MARK: - Sunucu
@@ -92,7 +117,7 @@ final class AppModel {
         guard let self else { return }
         self.online = on
         if on {
-          self.events?.send(["type": "hello", "caps": ["photo", "speech"]])
+          self.events?.send(["type": "hello", "caps": ["photo", "speech"], "app": AppModel.build])
           if self.scanning { self.events?.send(["type": "session", "on": true, "source": "phone"]) }
           await self.refresh()
         }
@@ -156,6 +181,8 @@ final class AppModel {
     frameOnline = false
     events?.send(["type": "session", "on": false])
     phase = nil
+    audio.releaseLine()  // tarama bitti: ses hatti / mikrofon kapanir
+    streamFPS = 0
   }
 
   // MARK: - Sunucu olaylari
@@ -212,6 +239,7 @@ final class AppModel {
     s.frameAgeMs = lat?["frame_age"] as? Double ?? 0
     s.fpsIn = fps?["in"] as? Double ?? 0
     s.fpsAI = fps?["ai"] as? Double ?? 0
+    s.hint = (o["probe"] as? String) ?? (o["hint"] as? String)
     if s != live { live = s }
   }
 
@@ -221,6 +249,8 @@ final class AppModel {
     case "captured": phase = "Görüntü alındı"
     case "analyzing": phase = o["cls"] as? String == "ecg" ? "EKG analiz ediliyor" : "Değerler okunuyor"
     case "too_far": phase = nil  // cok uzak: cekim iptal edildi, tarama suruyor
+    case "probe": phase = o["hint"] as? String == "glare" ? "Parlak ekran: fotoğrafla bakılıyor" : "Zayıf EKG izi: fotoğrafla bakılıyor"
+    case "probe_empty", "probe_known": phase = nil  // yoklama fotografinda yeni belge yok
     case "duplicate":
       phase = nil
       speaker.show("Bu belge daha önce tarandı; yeni kayıt açılmadı.")

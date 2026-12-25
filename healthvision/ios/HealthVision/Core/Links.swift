@@ -162,6 +162,29 @@ final class FrameLink: PinnedSocket, @unchecked Sendable {
   }
 }
 
+/// Gozlukten gelen karelerin GERCEK boyutu ve hizi. Bant yetmeyince gozluk cozunurlugu kendisi dusurur;
+/// istenenle gelen farkli olabilir (kare parcacigindan yazilir, ana parcaciktan saniyede bir okunur).
+final class FrameStats: @unchecked Sendable {
+  private let lock = NSLock()
+  private var n = 0
+  private var w = 0
+  private var h = 0
+
+  func add(_ width: Int, _ height: Int) {
+    lock.lock()
+    n += 1
+    w = width
+    h = height
+    lock.unlock()
+  }
+
+  func take() -> (fps: Int, w: Int, h: Int) {
+    lock.lock()
+    defer { n = 0; lock.unlock() }
+    return (n, w, h)
+  }
+}
+
 /// Saniyede en fazla N kez izin verir
 final class RateLimit: @unchecked Sendable {
   private let lock = NSLock()

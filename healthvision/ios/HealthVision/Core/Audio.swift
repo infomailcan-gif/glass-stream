@@ -32,7 +32,76 @@ final class AudioRouter {
         if ended { self?.activate() }
       }
     }
+    // Ses yolu degisince (gozluk baglandi / ayrildi, kategori degisti) motor kendiliginden durur: yeniden kur
+    NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: nil, queue: .main) { [weak self] n in
+      let changed = n.object as AnyObject?
+      Task { @MainActor in
+        guard let self, let line = self.line, changed === line else { return }
+        self.stopLine()
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        self.startLine()
+      }
+    }
     refresh()
+  }
+
+  // MARK: - Ses hattini acik tutma
+
+  /// Meta DAT belgesi (microphones-and-speakers): HFP yolu, kamera yayini baslamadan ONCE kurulmus ve ses
+  /// AKIYOR olmali; yayin once baslarsa ses yolu sessizce bozulur. Onceki surumde yol yalnizca secilip
+  /// birakiliyor, ilk ses (sonuc anonsu) yayin basladiktan SONRA aciliyordu: bildirim gozlukten duyulmadi.
+  /// Bu yuzden tarama boyunca bos bir ses motoru calisir. Mikrofon verisi atilir: kaydedilmez, gonderilmez.
+  /// Motor calistigi surece uygulama ekran kilitliyken / cepteyken de calismaya devam eder.
+  var keepLine = UserDefaults.standard.object(forKey: "keepLine") as? Bool ?? true {
+    didSet {
+      UserDefaults.standard.set(keepLine, forKey: "keepLine")
+      if keepLine { startLine() } else { stopLine() }
+    }
+  }
+  private(set) var lineOpen = false
+  @ObservationIgnored private var line: AVAudioEngine?
+  @ObservationIgnored private var lineWanted = false
+  @ObservationIgnored private var lineTapped = false
+
+  private func startLine() {
+    guard keepLine, lineWanted, line == nil else { return }
+    let e = AVAudioEngine()
+    let out = e.outputNode.outputFormat(forBus: 0)
+    guard out.sampleRate > 0, out.channelCount > 0 else { return }
+    _ = e.mainMixerNode  // karistirici -> cikis: motor sessizlik calar, hat acik kalir
+    lineTapped = false
+    if AVAudioApplication.shared.recordPermission == .granted {
+      let input = e.inputNode
+      let f = input.outputFormat(forBus: 0)
+      if f.sampleRate > 0, f.channelCount > 0 {
+        input.installTap(onBus: 0, bufferSize: 4096, format: f) { @Sendable _, _ in }  // veri kullanilmaz
+        lineTapped = true
+      }
+    }
+    e.prepare()
+    do {
+      try e.start()
+      line = e
+      lineOpen = true
+    } catch {
+      NSLog("[audio] ses hatti acilamadi: \(error)")
+    }
+    refresh()
+  }
+
+  private func stopLine() {
+    guard let e = line else { return }
+    line = nil
+    lineOpen = false
+    if lineTapped { e.inputNode.removeTap(onBus: 0) }
+    lineTapped = false
+    e.stop()
+  }
+
+  /// Tarama bitti: mikrofon / ses hatti kapanir
+  func releaseLine() {
+    lineWanted = false
+    stopLine()
   }
 
   private static func options(bluetooth: Bool) -> AVAudioSession.CategoryOptions {
@@ -97,6 +166,7 @@ final class AudioRouter {
       active = false
       NSLog("[audio] oturum ayarlanamadi: \(error)")
     }
+    if lineWanted { startLine() }
     refresh()
   }
 
@@ -105,8 +175,11 @@ final class AudioRouter {
     if active, AVAudioSession.sharedInstance().category == .playAndRecord { refresh() } else { activate() }
   }
 
-  /// DAT belgesi: once HFP, yol oturunca kamera. Ters sira sesi sessizce bozabiliyor.
+  /// DAT belgesi: once HFP + calisan ses motoru, yol oturunca (~2 sn) kamera. Ters sira sesi sessizce bozuyor.
   func prepareBeforeCamera() async {
+    // Hatti acik tutmak icin mikrofon izni gerekir (ses kaydedilmez); verilmezse yalnizca cikis acilir
+    if keepLine, AVAudioApplication.shared.recordPermission == .undetermined { _ = await AVAudioApplication.requestRecordPermission() }
+    lineWanted = true
     activate()
     let s = AVAudioSession.sharedInstance()
     guard s.availableInputs?.contains(where: { self.wanted($0) }) == true else { return }
@@ -114,6 +187,7 @@ final class AudioRouter {
       if s.currentRoute.inputs.contains(where: { self.wanted($0) }) { break }
       try? await Task.sleep(nanoseconds: 200_000_000)
     }
+    if lineOpen { try? await Task.sleep(nanoseconds: 1_200_000_000) }  // hat acildi: gozluk tarafinda oturmasini bekle
     refresh()
   }
 
@@ -204,6 +278,8 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
     show(text, attention: attention, muted: !canSpeak)
     if attention { UINotificationFeedbackGenerator().notificationOccurred(.warning) }
     if enabled, !canSpeak {
+      // Ses okunamiyor (gozluk ses yolu yok): en azindan titresimle "sonuc ekranda" de
+      if !attention { UINotificationFeedbackGenerator().notificationOccurred(.success) }
       held = text
       if !asked {
         asked = true

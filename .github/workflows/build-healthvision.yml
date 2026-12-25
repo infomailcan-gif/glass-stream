@@ -18,6 +18,14 @@ concurrency:
 
 jobs:
   build:
+    strategy:
+      fail-fast: false
+      matrix:
+        # 1.0.1: gercek gozlukte calistigi bilinen surum -> "HealthVision-ipa" (varsayilan, bunu kurun).
+        # 1.1.1: "kamera yayinini 500 kbps ile sinirlayan hata" duzeltilmis surum (canli goruntu daha net olabilir).
+        #        Bazi Gen 2 gozluklerde "gozluk yazilimini guncelle" dongusu bildirildigi icin AYRI bir IPA olarak
+        #        uretilir ("HealthVision-ipa-sdk1.1.1"); denenir, sorun cikarsa 1.0.1 IPA'si yeniden kurulur.
+        sdk: ["1.0.1", "1.1.1"]
     runs-on: macos-26-intel  # arm64 Mac sunuculari (macos-26 / macos-latest) kapasite yuzunden is almiyor (2026-12); Intel ayni Xcode 26.6
     timeout-minutes: 30
     defaults:
@@ -25,6 +33,13 @@ jobs:
         working-directory: healthvision/ios
     steps:
       - uses: actions/checkout@v4
+
+      - name: SDK surumunu sec (${{ matrix.sdk }})
+        if: matrix.sdk != '1.0.1'
+        run: |
+          sed -i '' "s/exactVersion: 1.0.1/exactVersion: ${{ matrix.sdk }}/" project.yml
+          sed -i '' 's/CURRENT_PROJECT_VERSION: "\([0-9]*\)"/CURRENT_PROJECT_VERSION: "\1.111"/' project.yml
+          grep -E "exactVersion|CURRENT_PROJECT_VERSION" project.yml
 
       - name: Xcode sec (en guncel kararli)
         uses: maxim-lobanov/setup-xcode@v1
@@ -57,7 +72,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: HealthVision-ipa
+          name: HealthVision-ipa${{ matrix.sdk != '1.0.1' && format('-sdk{0}', matrix.sdk) || '' }}
           path: |
             healthvision/ios/HealthVision.ipa
             healthvision/ios/HealthVision.ipa.sha256
@@ -67,6 +82,6 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: HealthVision-build-log
+          name: HealthVision-build-log-${{ matrix.sdk }}
           path: healthvision/ios/build.log
           retention-days: 7

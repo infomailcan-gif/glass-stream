@@ -69,7 +69,7 @@
 	<key>NSBluetoothPeripheralUsageDescription</key>
 	<string>Meta gözlüğe bağlanmak için gerekli.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Yalnızca Prompt Ver açıkken, sorunuzu duymak için kullanılır.</string>
+	<string>Prompt Ver açıkken sorunuzu duymak ve tarama sırasında gözlüğün ses hattını açık tutmak için kullanılır. Tarama sırasında ses kaydedilmez ve gönderilmez.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>Sorunuz telefonun üzerinde yazıya çevrilir; ses Apple'a gönderilmez.</string>
 	<key>NSLocalNetworkUsageDescription</key>

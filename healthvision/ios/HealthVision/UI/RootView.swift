@@ -190,6 +190,7 @@ struct ScanView: View {
             ProgressView(value: min(1, max(0, q))).tint(q < 0.45 ? HV.yellow : HV.accent)
           }
         }
+        StatusRow(name: "Gözlük yayını", value: app.streamW > 0 ? "\(app.streamW)×\(app.streamH) · \(app.streamFPS) kare/sn" : "—", on: app.streamFPS > 0)
         StatusRow(name: "Gelen / işlenen", value: "\(app.live.fpsIn.tr) / \(app.live.fpsAI.tr) kare/sn", on: app.frameOnline)
         StatusRow(name: "Ses çıkışı", value: app.speaker.enabled ? (app.speaker.canSpeak ? app.audio.outputName : "Kapalı (çıkış: \(app.audio.outputName))") : "Sesli bildirim kapalı", on: app.speaker.canSpeak)
       }

@@ -210,15 +210,16 @@ struct LiveState: Equatable {
   var frameAgeMs: Double = 0
   var fpsIn: Double = 0
   var fpsAI: Double = 0
+  var hint: String?  // "glare": ekran yayinda patlak; "weak": zayif EKG izi (sunucu fotografla yoklar)
 
   var title: String {
     switch state {
     case "stabilizing": return "Belge sabitleniyor"
     case "low_quality": return "Görüntü kalitesi yetersiz"
-    case "capturing": return "Fotoğraf çekiliyor"
+    case "capturing": return hint == nil ? "Fotoğraf çekiliyor" : "Fotoğrafla bakılıyor"
     case "analyzing": return "Analiz ediliyor"
     case "done": return "Bu belge kaydedildi"
-    default: return "Sağlık belgesi aranıyor"
+    default: return hint == "glare" ? "Parlak ekran görüldü" : hint == "weak" ? "Zayıf EKG izi görüldü" : "Sağlık belgesi aranıyor"
     }
   }
   var clsText: String? { cls.map { $0 == "ecg" ? "EKG" : $0 == "lab" ? "Tahlil" : "Belge" } }

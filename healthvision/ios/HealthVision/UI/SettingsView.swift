@@ -30,9 +30,12 @@ struct SettingsView: View {
         LabeledContent("Kayıt", value: app.glass.registered ? "Eşleşti" : "Eşleşmedi")
         if app.glass.registered { Button("Meta AI eşleşmesini kaldır", role: .destructive) { app.glass.unregister() } } else { Button("Meta AI ile eşleştir") { app.glass.register() } }
         Button("Gözlük yazılımını güncelle") { app.glass.openGlassesUpdate() }
-        Toggle("Yüksek çözünürlüklü fotoğraf (deneysel)", isOn: $glass.hiRes)
+        Picker("Canlı yayın", selection: $glass.streamMode) {
+          ForEach(GlassCamera.StreamMode.allCases) { m in Text(m.title).tag(m) }
+        }
+        LabeledContent("Gelen yayın", value: app.streamW > 0 ? "\(app.streamW)×\(app.streamH) · \(app.streamFPS) kare/sn" : "Tarama kapalı")
       } header: { Text("Gözlük") } footer: {
-        Text("Yüksek çözünürlüklü fotoğraf küçük yazıları ve EKG ayrıntısını iyileştirebilir ama aktarım uzar; çalışmazsa kendiliğinden normal fotoğrafa döner. Meta, Geliştirici Modu'nda aynı anda tek uygulamanın kayıtlı kalmasına izin verir. HealthVision'ı eşleştirmek GlassBridge veya NetSight'ın kaydını kaldırır; geri dönmek için o uygulamadan yeniden eşleştirin.")
+        Text("Canlı yayın gözlükten Bluetooth ile gelir; bant dar olduğu için çözünürlük ve kare hızı birlikte yükselmez, bant yetmeyince gözlük çözünürlüğü kendisi düşürür. Ayar bir sonraki taramada geçerli olur. EKG ve tahlil yayından değil, ayrıca çekilen 1080×1440 fotoğraftan okunur. Meta, Geliştirici Modu'nda aynı anda tek uygulamanın kayıtlı kalmasına izin verir. HealthVision'ı eşleştirmek GlassBridge veya NetSight'ın kaydını kaldırır; geri dönmek için o uygulamadan yeniden eşleştirin.")
       }
 
       Section {
@@ -51,9 +54,10 @@ struct SettingsView: View {
           if speaker.canSpeak { speaker.say("HealthVision sesli bildirim denemesi.") } else if speaker.enabled { speaker.askSpeaker = true } else { app.alert = "Sesli bildirim kapalı." }
         }
         Toggle("Ses yalnızca gözlükten", isOn: $audio.onlyGlasses)
+        Toggle("Tarama boyunca ses hattını açık tut", isOn: $audio.keepLine)
         Toggle("Telefon hoparlörüne izin ver", isOn: $speaker.allowPhoneSpeaker)
       } header: { Text("Ses") } footer: {
-        Text("\"Ses yalnızca gözlükten\" açıkken telefona bağlı saat ya da başka Bluetooth cihazı kullanılmaz; gözlük adı tanınmazsa kapatın. İzin kapalıyken sağlık bilgisi yalnızca gözlükten veya kulaklıktan okunur. Daha doğal ses için iOS Ayarlar > Erişilebilirlik > Seslendirilen İçerik bölümünden gelişmiş Türkçe sesi indirin.")
+        Text("\"Ses hattını açık tut\" açıkken gözlüğün ses bağlantısı kamera açılmadan önce kurulur ve tarama boyunca açık kalır (Meta'nın önerdiği sıra; kapalıyken bildirim gözlükten duyulmayabilir). Bunun için mikrofon izni istenir; ses kaydedilmez ve gönderilmez. \"Ses yalnızca gözlükten\" açıkken telefona bağlı saat ya da başka Bluetooth cihazı kullanılmaz; gözlük adı tanınmazsa kapatın. İzin kapalıyken sağlık bilgisi yalnızca gözlükten veya kulaklıktan okunur. Daha doğal ses için iOS Ayarlar > Erişilebilirlik > Seslendirilen İçerik bölümünden gelişmiş Türkçe sesi indirin.")
       }
 
       Section {
