@@ -115,6 +115,70 @@ Gerçek gözlük çekimleri (sunucu başlatılmadan, aynı kod yoluyla):
 cd C:\AI\glass-stream\healthvision\training; ..\.venv\Scripts\python.exe eval_lowres.py --n 18
 ```
 
+## 4c. Parlak monitör, kendini onarma, kara kutu (2026-12-25 öğleden sonra)
+
+**Teşhis (11:44 gerçek gözlük oturumu):** 477 kare geldi, **0 yakalama**. İki neden bulundu:
+
+1. EKG işçisi kapalıydı: ısınma çağrısı 30 sn'de zaman aşımına uğramış, süreç kapatılmış ve bir sonraki analiz isteğine kadar yeniden kurulmamıştı (`"ecg zaman asimi (30 sn)"`).
+2. Canlı yayında monitör patlıyordu: oturumun son karesinde ekran bölgesinde mavi kanalın %85'i 255, yerel kontrast ~0; algılayıcı ham karede de ton eşlemeli karede de hiçbir şey bulmadı. Kırmızı kanalda da içerik yok (yalnızca sıkıştırma blokları): yayın karesinden geri getirilecek bilgi kalmamış.
+
+Meta DAT SDK'sında (1.0.1-1.2.0) pozlama, HDR, beyaz dengesi ya da odak denetimi **yoktur**; ayar gözlükte yapılamaz.
+
+**Yapılan:** (a) yayında patlamış parlak ekran ya da eşik altı EKG izi sürerse fotoğrafla yoklama; (b) soluklaşmış EKG kırpıntısında arka plan düzleme; (c) parçalı + değişken RR okumalarını reddeden kural; (d) ölen işçinin 5 sn içinde fark edilip yeniden kurulması, tarama kapalıyken de sıcak tutma; (e) okunamayan denemeyle eşleşen yeniden çekimin "mükerrer" sayılıp belgeyi kilitlemesi düzeltildi; (f) `data\logs\trace-*.jsonl` kara kutusu; (g) panel önizlemesi MJPEG.
+
+**Algılayıcı, benzetilmiş aşırı pozlama** (18 fotoğraf, 720 piksel kare; doğrusal ışıkta kazanç + perdeleme + taşma + mavi-yeşil kayma + JPEG 60). EKG güveni ≥ 0,55 oranı:
+
+| Pozlama kazancı | İşlemsiz | Kanal germe | Germe + CLAHE |
+|---|---|---|---|
+| 1 | 1,00 | 1,00 | 1,00 |
+| 2 | 1,00 | 0,94 | 0,94 |
+| 3,5 | 1,00 | 0,83 | 0,56 |
+| 6 | 0,94 | 0,39 | 0,22 |
+
+Algılayıcı benzetilmiş parlamaya dayanıklı, ön işleme zarar veriyor: **eklenmedi.** Gerçek yayında sorun parlamanın sıkıştırmayla birleşip içeriği tamamen silmesi; çare fotoğraf.
+
+**Sayısallaştırma, benzetilmiş aşırı pozlama** (aynı 18 fotoğraf, EKG 950 piksel, sunucudaki yol):
+
+| Kazanç | İşlemsiz | Arka plan düzleme | Kanal germe | Germe + CLAHE |
+|---|---|---|---|---|
+| 1 | 17/18, hepsi ±5 | 18/18, hepsi ±5 | 18/18 | 16/18 |
+| 2 | 11/18, 10'u ±5 | **16/18, hepsi ±5** | 10/18 | 12/18 |
+| 3,5 | 3/18, 1'i >10 hatalı | 1/18 | 3/18, 1'i >10 hatalı | 4/18 |
+| 6 | 1/18 | 0/18 | 1/18 | 0/18 |
+
+Düzleme yalnızca parlama imzasında uygulanır (pikselin ≥ %20'si doymuş **ve** en az doymuş kanalın en koyu %1'i ≥ 50). Temiz beyaz zeminli taramada (%45-48 doymuş, en koyu %1 = 2-16) sonuç düzlemeli ve düzlemesiz aynı çıktı; ona dokunulmuyor. **Gerçek gözlük karesi** (2026-12-24, parlak ekrandaki EKG, doymuş %29, en koyu %1 = 70): çizgi kapsaması 0,62 → 0,93, "okunamadı" → okundu (kırpıntı 678×276 olduğu için canlıda yine "çok uzak" reddedilir; ölçüm yalnızca ön işlemenin gerçek görüntüde işe yaradığını gösterir). 3,5 kat ve üzeri pozlamada çizgi görüntüde kalmıyor: **hiçbir ön işleme geri getirmiyor.**
+
+**Daha uzaktan okuma** (EKG genişliği küçültülerek, büyütme hedefi 1900):
+
+| EKG genişliği | Kırpıntı | Sonuç verdi | Kalp hızı ±5 | >10/dk hata |
+|---|---|---|---|---|
+| 380 | 0,11 MP | 6/18 | 6/6 | 0 |
+| 460 | 0,16 MP | 10/18 | 9/10 | **1** |
+| 550 | 0,23 MP | 15/18 | 14/15 | **1** |
+| 650 | 0,33 MP | 18/18 | 17/18 | 0 |
+
+0,22 MP eşiğinin altında yanlış kalp hızı riski artıyor: **eşik düşürülmedi.**
+
+**Yanlış okumaların imzası:** bu iki ölçümdeki 116 sonuçta kalp hızı >5/dk sapan 6 okumanın 4'ünde çizgi parçalıydı (kapsama < 0,85) ve RR değişkendi (> 0,22). Sınırlı kipte bu ikisi birlikteyse artık sayı üretilmiyor: reddedilen 5 okumanın 4'ü yanlıştı; kalan 111'de >10/dk hata 3 → 1 (o da düzleme uygulanmamış 3,5 kat pozlama satırı). Tam okunan çizgide düzensiz ritim yine bildirilir.
+
+**Uçtan uca** (telefon benzeticisi gerçek sunucuya TLS ile bağlandı, fotoğraf gecikmesi 1,2 sn benzetildi):
+
+| Senaryo | Sonuç |
+|---|---|
+| Olağan akış | "EKG algılandı" 0,8-1,0 sn; sonuç anonsu 5,1-6,3 sn (sabitleme 0,25 + fotoğraf 1,6 + analiz 2,6-3,6 sn) |
+| Yayın patlak, fotoğraf sağlam | Parlak ekran ipucu → yoklama 2,0 sn → "EKG algılandı" 3,7 sn → "Kalp hızı yaklaşık 82, ritim düzenli…" 6,6 sn. Aynı ekrana bakmaya devam: yeniden yoklandı, yeni kayıt yok |
+| Yayın da fotoğraf da patlak | 1,8 ve 9,5 sn'de iki boş yoklama; 11,1 sn'de "Ekran çok parlak, içerik seçilemiyor…" |
+| Panel önizlemesi (MJPEG) | Gelen her kare iletildi; bağlantı kapanınca görev bitti |
+| EKG işçisi öldürüldü | 14 sn sonra hazır; ardından analiz çalıştı |
+
+**Doğrulanmayanlar:** (1) Gerçek gözlükte fotoğrafın yayından **bağımsız pozlanıp pozlanmadığı** bilinmiyor (Meta belgelemiyor). Dünkü tek gerçek ekran fotoğrafı doğru pozlanmıştı ama o çekimde ekran kadrajı dolduruyordu. Fotoğraf da patlarsa yoklama yalnızca sesli uyarı verir. (2) Parlama benzetimi gerçek gözlük optiğinin ölçümü değildir. (3) iPhone'daki ses hattı değişikliği (aşağıda) cihazda denenmedi. (4) Benzetici 720×1280 kare yollar; gerçek yayın çoğu zaman 504×896'dır.
+
+**iPhone (derlendi, cihazda denenmedi):** Meta belgesine göre HFP ses yolu kamera yayını başlamadan önce *ses akar durumda* kurulmalı; önceki sürüm yolu seçip bırakıyor, ilk ses yayın başladıktan sonra açılıyordu (bildirimin gözlükten duyulmamasının olası nedeni). Artık tarama boyunca boş bir ses motoru çalışıyor. Yayın açıkken kullanılamayan `Camera.photo` yolu ("Stream and Photo cannot use the camera at the same time") kaldırıldı. Canlı yayın kalitesi seçeneği, gerçek yayın boyutu göstergesi ve sunucunun kara kutusuna durum bildirimi eklendi.
+
+```powershell
+cd C:\AI\glass-stream\healthvision\server; ..\.venv\Scripts\python.exe -m pytest tests -q   # 83/83
+```
+
 ## 5. EKG bulguları (PTB-XL, kâğıt düzeni, test yarısı)
 
 | Model bulgusu | Duyarlılık | Özgüllük | Durum |
@@ -170,7 +234,7 @@ Sıfır gözlenmesi sıfır olasılık demek değildir; fotoğrafta %95 güvenle
 | Görsel mükerrer denetimi | Aynı antetli farklı tahlil atlanabilirdi | Tahlilde karar okunan değerlere bırakıldı |
 | `250.000` referansı | Normal trombosit "yüksek" | Referans da olabilirlik sınırıyla okunuyor |
 
-## 8. Otomatik testler: 71/71
+## 8. Otomatik testler: 83/83
 
 ```powershell
 cd C:\AI\glass-stream\healthvision\server; ..\.venv\Scripts\python.exe -m pytest tests -q
@@ -183,7 +247,9 @@ Diğerleri `training` klasöründe: `eval_measure.py`, `calibrate_classifier.py`
 - [ ] IPA derleniyor ve Sideloadly ile kuruluyor
 - [ ] Gözlük eşleşiyor, görüntü akıyor, pil seviyesi görünüyor
 - [ ] DAT fotoğrafı geliyor; çözünürlüğü ve ardından akışın sürdüğü not edilsin
-- [ ] Kamera açıkken bildirim gözlükten duyuluyor (Meta SDK sorunu #358: A2DP bu sırada susuyor, HFP kullanılıyor)
+- [ ] Kamera açıkken bildirim gözlükten duyuluyor (Meta SDK sorunu #358: A2DP bu sırada susuyor, HFP kullanılıyor; 2026-12-25'ten itibaren ses hattı kameradan önce açılıp açık tutuluyor). `trace` dosyasında `client` satırındaki `audio_out` / `can_speak` bunu kaydeder
+- [ ] Parlak monitörde yoklama fotoğrafı EKG'yi gösteriyor mu (`trace`: `photo` satırında `det` ve `bright`)
+- [ ] Ses hattı açıkken canlı yayın kare hızı düşüyor mu (`client` satırında `stream_fps`)
 - [ ] Gözlük çıkarılınca okuma duruyor, telefon hoparlörüne geçmiyor
 - [ ] Prompt Ver: gözlük mikrofonu, olmazsa iPhone mikrofonu
 - [ ] Mikrofon açıkken kamera kare hızı

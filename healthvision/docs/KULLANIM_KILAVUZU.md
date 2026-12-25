@@ -32,6 +32,8 @@ GlassBridge yayını şifresizdir ve 8000 portundaki sayfadan ağdaki herkes izl
 3. Panelde *iPhone eşleştir → QR kodu göster*, iPhone'un **Kamera** uygulamasıyla okutun. Kod tek kullanımlık ve 10 dakika geçerlidir. Evdeyken 192.168… ile başlayan, dışarıdayken Tailscale'in 100… ile başlayan adresini seçin.
 4. Uygulamada *Ayarlar → Meta AI ile eşleştir*.
 
+Her derlemede iki dosya üretilir. `HealthVision-ipa` gerçek gözlükte çalıştığı bilinen SDK 1.0.1 ile derlenir; **bunu kurun.** `HealthVision-ipa-sdk1.1.1`, kamera yayınını 500 kbps ile sınırlayan hatanın düzeltildiği SDK ile derlenir ve canlı görüntü daha net olabilir; ancak bazı 2. nesil gözlüklerde "Gözlük yazılımını güncelle" döngüsü bildirilmiştir. Denemek isterseniz kurun; tarama açılmıyorsa `HealthVision-ipa`'yı yeniden kurun (eşleştirme korunur).
+
 **Önemli:** Meta, Geliştirici Modu'nda aynı anda tek uygulamanın kayıtlı kalmasına izin verir. HealthVision'ı eşleştirince GlassBridge ve NetSight'ın kaydı düşer; onlara dönmek için o uygulamadan yeniden eşleştirin.
 
 ## 4. Tarama
@@ -59,7 +61,27 @@ Gözlük fotoğrafı 1080×1440 pikseldir. EKG kadrajın tamamını doldursa bil
 - Uzaktan yalnızca hız okunduysa aynı EKG'ye **yaklaşmanız yeterlidir**: belge kadrajda belirgin büyüyünce kendiliğinden yeniden çekilir ve ayrıntılı sonuç eskisinin yerine geçer.
 - Okunamayan belge bir kez söylenir ("EKG okunamadı. Biraz yaklaşın ve düz bakın."), ardından sessizce yeniden denenir; okunamayan denemeler arşivde birikmez.
 - Ekrandaki EKG'yi büyütmek (zoom) ve ekrana dik bakmak, yaklaşmakla aynı etkiyi yapar.
-- *Ayarlar → Gözlük → Yüksek çözünürlüklü fotoğraf (deneysel)* gözlükten daha büyük fotoğraf ister. Gerçek gözlükte denenmedi; çalışmazsa kendiliğinden normal fotoğrafa döner.
+
+### Parlak monitör
+
+Gözlük kamerasının pozlaması ayarlanamaz (Meta SDK'da böyle bir denetim yok). Çevre loşken beyaz zeminli EKG açık bir monitör **canlı yayında tamamen patlayabilir**; o zaman algılayıcı yayında hiçbir şey göremez. Bunun için:
+
+- Yayında içeriği patlamış parlak bir ekran ya da eşiğin altında kalan bir EKG izi yaklaşık 1 sn sürerse sunucu **fotoğraf çekip ona bakar** ("yoklama"). Fotoğrafta EKG ya da tahlil varsa olağan akış sürer: "EKG algılandı", ardından sonuç.
+- Fotoğrafta belge yoksa yoklama 6, 12, 20 sn arayla yinelenir (her fotoğraf yayını yaklaşık 1 sn yavaşlatır). Başka yere bakınca bekleme sıfırlanır.
+- Ekran fotoğrafta da patlaksa iki denemeden sonra söylenir: **"Ekran çok parlak, içerik seçilemiyor. Biraz yaklaşın ya da ekran parlaklığını kısın."** Yaklaşınca ekran kadrajın daha büyük kısmını kaplar ve kamera pozlamayı ona göre düşürür.
+- Soluklaşmış (orta düzeyde parlamış) EKG fotoğrafı analizden önce düzeltilir; çizgi görüntüde hiç kalmamışsa sonuç "okunamadı" olur, sayı uydurulmaz.
+
+### Canlı yayın kalitesi
+
+Canlı yayın gözlükten telefona **Bluetooth** ile gelir; bant dardır ve bu SDK sürümünde yayın 500 kbps ile sınırlıdır. Çözünürlük ile kare hızı birlikte yükselmez; bant yetmeyince gözlük çözünürlüğü kendisi düşürür (720×1280 → 504×896). *Ayarlar → Gözlük → Canlı yayın*:
+
+| Seçenek | Ne zaman |
+|---|---|
+| Dengeli · 720p · 15 kare/sn (varsayılan) | Genel kullanım |
+| Akıcı · 504p · 24 kare/sn | Görüntü takılıyorsa |
+| Net · 720p · 7 kare/sn | Kareler bulanık / bloklu geliyorsa |
+
+Gerçekte gelen boyut ve hız Canlı Tarama ekranındaki *Gözlük yayını* satırında görünür. **EKG ve tahlil yayından değil, ayrıca çekilen 1080×1440 fotoğraftan okunur;** yayın yalnızca belgeyi bulmak içindir. `HealthVision-ipa-sdk1.1.1` derlemesi 500 kbps sınırını kaldıran SDK sürümünü kullanır (aşağıda 3. bölüm).
 
 ## 5. EKG kartı
 
@@ -91,7 +113,8 @@ Asistan yalnızca kayıtlı ölçümleri açıklar. Kayıtta olmayan bir sayı i
 - Sağlık bilgisi yalnızca gözlükten veya kulaklıktan okunur. Bağlantı koparsa okuma durur. Gözlük ses çıkışı olarak bağlı değilken ilk bildirimde uygulama **"Hoparlörden oku?"** diye sorar; siz onaylamadan telefon hoparlöründen okumaz (*Ayarlar → Ses → Telefon hoparlörüne izin ver* ile de açılıp kapanır).
 - Canlı Tarama ekranındaki *Ses çıkışı* satırı sesin nereye gittiğini gösterir.
 - Sonuçlar varsayılan olarak ayrıntılı okunur (kalp hızı, bulgu ve parametre adları). Gözlüğün hoparlörünü yanınızdakiler duyabilir; kalabalıkta *Ayarlar → Ses → Ayrıntı → Kısa* seçin.
-- Mikrofon yalnızca PROMPT VER açıkken çalışır.
+- **Ses hattı:** tarama başlarken gözlüğün ses bağlantısı kameradan ÖNCE açılır ve tarama boyunca açık tutulur (Meta'nın belgelediği sıra; yayın önce başlarsa ses yolu sessizce bozuluyor). Bunun için ilk taramada mikrofon izni istenir ve tarama sırasında iPhone'da turuncu mikrofon noktası yanar. **Ses kaydedilmez ve hiçbir yere gönderilmez;** mikrofon verisi atılır. *Ayarlar → Ses → Tarama boyunca ses hattını açık tut* ile kapatılabilir (kapalıyken bildirim gözlükten duyulmayabilir).
+- Mikrofonun sesi yalnızca PROMPT VER açıkken dinlenir.
 - Görüntü ve kayıtlar bu bilgisayarda şifreli durur (`data` klasörü); hiçbir yapay zekâ servisine gönderilmez.
 - Şifreleme anahtarı Windows hesabınıza bağlıdır. **Windows'u yeniden kurarsanız arşiv açılamaz.** Önemli kayıtları önceden PDF veya ZIP olarak dışa aktarın.
 
@@ -100,7 +123,9 @@ Asistan yalnızca kayıtlı ölçümleri açıklar. Kayıtta olmayan bir sayı i
 | Belirti | Çözüm |
 |---|---|
 | iPhone bağlanamıyor | Aynı Wi-Fi'da veya ikisinde de Tailscale açık mı? Güvenlik Duvarı'nda Python için *Özel ağlar* iznini açın |
-| Gözlükten ses gelmiyor | Panel ekranındaki *Ses çıkışı* satırı gözlüğü gösteriyor mu? *Ayarlar → Sesi dene*. Yankı engellemeyi kapatın |
+| Gözlükten ses gelmiyor | Canlı Tarama ekranındaki *Ses çıkışı* satırı gözlüğü gösteriyor mu? Mikrofon izni verildi mi (iOS Ayarlar → HealthVision)? *Ayarlar → Ses → Tarama boyunca ses hattını açık tut* açık olsun. Taramayı durdurup yeniden başlatın. *Ayarlar → Sesi dene*. Yankı engellemeyi kapatın |
+| "EKG'ye baktım, ölçmedi" | `data\logs\trace-YYYYAAGG.jsonl` (kara kutu) o an ne olduğunu satır satır gösterir: yayın boyutu, algılayıcının gördüğü en iyi iz, yoklamalar, fotoğrafın gelme süresi, analiz durumu, telefonun ses yolu. Görüntü ve ölçüm değeri içermez |
+| EKG analizi "hazır değil" | Kendiliğinden 15 sn içinde yeniden başlar; olmuyorsa `data\logs\server.err.log` |
 | "Gözlük yazılımını güncelle" | Düğmeye basıp Meta AI'da güncellemeyi tamamlayın |
 | Sunucu açılmıyor | `data\logs\server.err.log` dosyasına bakın |
 | Asistan çok yavaş | `-NoLlm` ile başlatın |
